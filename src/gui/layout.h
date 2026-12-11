@@ -35,6 +35,9 @@ constexpr float kPanelRadius = kRadiusPanel; // the panels' corners
 // graph's OUT is a core at its right end, the orbit rings around it reaching back across the panel.
 constexpr Rect kInspector{24.0f, kPanelsTop + 6.0f, 300.0f, 360.0f};
 constexpr Rect kRouting{kInspector.x + kInspector.w + 8.0f, kPanelsTop, 852.0f, 372.0f};
+// The editor's band the panels' row keeps to, under the header: the routing panel or what takes its place, and the
+// inspector, or the full-size editors over them (see View::poll(), which repaints what moves there).
+constexpr Rect kPanelsBand{0.0f, kHeaderH, View::kWidth, kRouting.y + kRouting.h - kHeaderH};
 constexpr Point kOutCore{kRouting.x + kRouting.w - 70.0f, kRouting.y + 0.5f * kRouting.h};
 constexpr float kOutCoreRadius = 34.0f;
 constexpr Rect kGraph{kRouting.x + 40.0f, kRouting.y + 56.0f, kRouting.w - 190.0f, kRouting.h - 112.0f}; // node centers
@@ -53,29 +56,85 @@ constexpr float kFilterHalfW = 33.0f;
 constexpr float kFilterHalfH = 17.0f;
 constexpr int kGridCols = kNodes + 1; // operators, filters, shapers, output
 // The matrix lists every operator, filter and shaper, and fills the panel's height: the column names 14 px below
-// the panel's top, then the rows, the last one 14 px above its bottom.
+// the panel's top, then the rows, the last one 14 px above its bottom. Its cells are kCellAspect times as wide as
+// they are tall, and the legend takes what is left of the panel at their right.
 constexpr float kMatrixMargin = 14.0f;
 constexpr float kMatrixNamesH = 22.0f; // the column names' row, over the first row of cells
 constexpr float kCellGap = 4.0f;
-constexpr float kCellStep = (kRouting.h - 2.0f * kMatrixMargin - kMatrixNamesH + kCellGap) / kNodes;
-constexpr float kCell = kCellStep - kCellGap;
+constexpr float kCellAspect = 1.5f; // a cell's width over its height
+constexpr float kCellStepY = (kRouting.h - 2.0f * kMatrixMargin - kMatrixNamesH + kCellGap) / kNodes;
+constexpr float kCellH = kCellStepY - kCellGap;
+constexpr float kCellW = kCellH * kCellAspect;
+constexpr float kCellStepX = kCellW + kCellGap;
 constexpr Point kGridOrigin{kRouting.x + 56.0f, kRouting.y + kMatrixMargin + kMatrixNamesH};
-constexpr float kLegendX = kGridOrigin.x + kGridCols * kCellStep + 40.0f;
+constexpr float kLegendX = kGridOrigin.x + kGridCols * kCellStepX - kCellGap + 28.0f;
+constexpr float kLegendW = kRouting.x + kRouting.w - 16.0f - kLegendX;
+static_assert(kLegendW >= 150.0f, "the matrix's legend needs this much of the panel beside the cells");
+// The inspector's tabs, one per node along its top: the operators', the filters' and the shapers' in three groups, a
+// hairline between two groups (kNodeTabDivider()), on a band of their own across the lens's top, parted from the page
+// under it by a hairline.
+constexpr float kNodeTabStep = 24.0f, kNodeTabGroupGap = 13.0f;
+// The band's height, the tabs in its middle; the title row's switches (kTitleRow) stand clear of its hairline.
+constexpr float kNodeTabBandH = 32.0f;
+inline Rect nodeTabRect(int node) {
+    const int group = node < kOps ? 0 : node < kOps + kFilters ? 1 : 2;
+    return {kInspector.x + 16.0f + node * kNodeTabStep + group * kNodeTabGroupGap,
+            kInspector.y + 0.5f * (kNodeTabBandH - 22.0f), kNodeTabStep - 1.0f, 22.0f};
+}
+// The dot in a node's tab's upper right while the node is switched on (kTabDotRadius).
+inline Point nodeTabDot(int node) {
+    const Rect r = nodeTabRect(node);
+    return {r.x + r.w - 4.0f, r.y + 4.0f};
+}
+// The hairline before group 1 (the filters) or 2 (the shapers), in the middle of the gap.
+inline float nodeTabDivider(int group) {
+    const int first = group == 1 ? kOps : kOps + kFilters;
+    return nodeTabRect(first).x - 0.5f * (kNodeTabGroupGap + 1.0f);
+}
+// The page below the tabs, title and switch, dimmed while its node is off.
+constexpr Rect kInspectorPage{kInspector.x + 1.0f, kInspector.y + 60.0f, kInspector.w - 2.0f, kInspector.h - 61.0f};
+// The page's title row under the tabs: the node's letter, then its summary; the switches at its right end.
+constexpr Rect kTitleRow{kInspector.x + 16.0f, kInspector.y + 37.0f, kInspector.w - 32.0f, 20.0f};
+constexpr float kTitleLetterW = 16.0f;
+// An operator's letter there is its output's handle as a modulation source: dragged onto what it should modulate.
+constexpr Rect kOpNameHandle{kTitleRow.x - 4.0f, kTitleRow.y, kTitleLetterW + 8.0f, kTitleRow.h};
 // An operator's Fixed switch, a keyboard on the summary line left of the power switch.
 constexpr Rect kFixedSwitch{kInspector.x + kInspector.w - 16.0f - 26.0f - 30.0f, kInspector.y + 37.0f, 26.0f, 19.0f};
-// An operator's Ratio: a 7-segment readout, 0.50 to 64.00, over the first two places of its knob row, each digit dragged
-// on its own; its widget runs on under the box to the label, as a knob's does (see ratioDigit()). The track runs along
-// its top, clear of the depth handles along its bottom edge.
-constexpr Rect kRatioBox{kInspector.x + 20.0f, kInspector.y + 90.0f, (kInspector.w - 32.0f) / 3.0f - 8.0f, 36.0f};
+// An operator's sound in one block under the title: at its left, its pitch (the Ratio readout, Freq and Mult when
+// fixed, or a noise operator's Slope and Spread), as tall as two rows; at its right, the waves and under them the
+// Pitch, Detune, Phase and Pan knobs, their labels on one line (the Ratio readout's under its box, kRatioLabelY).
+constexpr float kOpHeroY = kInspector.y + 66.0f; // between the title row and the tabs
+constexpr float kOpPitchW = 88.0f; // the left column
+constexpr float kOpRightX = kInspector.x + 16.0f + kOpPitchW + 12.0f;
+constexpr float kOpRightW = kInspector.x + kInspector.w - 16.0f - kOpRightX;
+constexpr float kOpWavesH = 20.0f; // the waves' row, over the knobs
+// The knobs under the waves, their modulation rings (out to 5 px past a knob's edge while one's depth handle is under
+// the mouse, see View::paintKnob()) 3 px clear of the row.
+constexpr float kOpKnobD = 28.0f;
+constexpr float kOpKnobY = kOpHeroY + kOpWavesH + 3.0f + 5.0f + 0.5f * kOpKnobD;
+// Place 0-3 along the right column (Pitch, Detune, Phase, Pan); the left column's two (Freq and Mult, or Slope and
+// Spread) are places -2 and -1.
+inline Point opKnobCenter(int place) {
+    if (place < 0)
+        return {kInspector.x + 16.0f + kOpPitchW * (place + 2.5f) * 0.5f, kOpKnobY};
+    return {kOpRightX + kOpRightW * (place + 0.5f) / 4.0f, kOpKnobY};
+}
+// An operator's Ratio: a 7-segment readout, 0.50 to 64.00, the left column of its block, each digit dragged on its
+// own; its widget runs on under the box to the label, as a knob's does (see ratioDigit()). The track runs along its
+// top, clear of the depth handles along its bottom edge.
+// Its top a little under the waves' row's, and its label as far under it as a knob's is under the knob.
+constexpr Rect kRatioBox{kInspector.x + 16.0f, kOpHeroY + 4.0f, kOpPitchW, 46.0f};
+constexpr float kOpLabelY = kOpKnobY + 0.5f * kOpKnobD + 2.0f; // the top of the knobs' labels' line
+constexpr float kRatioLabelY = kRatioBox.y + kRatioBox.h + 2.0f; // the top of the Ratio readout's label
 constexpr int kRatioDigits = 4; // tens, ones, tenths, hundredths
 constexpr long kRatioPlaces[kRatioDigits] = {1000, 100, 10, 1}; // in hundredths
-constexpr float kRatioDigitW = 14.0f, kRatioDigitH = 20.0f, kRatioDigitGap = 2.5f, kRatioPointW = 6.0f;
+constexpr float kRatioDigitW = 15.0f, kRatioDigitH = 21.0f, kRatioDigitGap = 2.5f, kRatioPointW = 6.5f;
 // Digit k's place in the box (the decimal point after the second).
 inline Rect ratioDigitRect(int k) {
     const float total = kRatioDigits * kRatioDigitW + (kRatioDigits - 1) * kRatioDigitGap + kRatioPointW;
     const float left = kRatioBox.x + (kRatioBox.w - total) * 0.5f;
     const float x = left + k * (kRatioDigitW + kRatioDigitGap) + (k >= 2 ? kRatioPointW : 0.0f);
-    return {x, kRatioBox.y + 10.0f, kRatioDigitW, kRatioDigitH};
+    return {x, kRatioBox.y + 12.0f, kRatioDigitW, kRatioDigitH};
 }
 // The digit nearest along the box to x.
 inline int ratioDigit(float x) {
@@ -91,54 +150,171 @@ constexpr Rect kRatioTrack{kRatioBox.x + 6.0f, kRatioBox.y + 4.0f, kRatioBox.w -
 // A Custom wave's edit button (a pencil, as big as the keyboard switch, left of it): opens its partial editor.
 constexpr Rect kPartialEditButton{kFixedSwitch.x - 4.0f - kFixedSwitch.w, kFixedSwitch.y, kFixedSwitch.w,
                                   kFixedSwitch.h};
-// The edit buttons in a display's corner, a pencil each: a Custom LFO's top right, a drawn shaper curve's bottom right.
+// The edit button in a Custom LFO's display, a pencil in its top right corner.
 constexpr float kEditButtonW = 24.0f, kEditButtonH = 16.0f;
 inline Rect lfoEditButton(Rect display) {
     return {display.right() - 4.0f - kEditButtonW, display.y + 4.0f, kEditButtonW, kEditButtonH};
 }
-inline Rect clipEditButton(Rect display) {
-    return {display.right() - 6.0f - kEditButtonW, display.bottom() - 5.0f - kEditButtonH, kEditButtonW, kEditButtonH};
-}
-// An operator's page: under its knob row, tabs (one per InspectorTab) pick what the lower half shows.
-constexpr float kOpTabsY = kInspector.y + 156.0f;
-constexpr float kOpTabH = 20.0f;
+// An operator's page: under its block, a line across, then a well whose top edge holds the tabs (one per
+// InspectorTab) and whose display under them shows what the tab picks; the tab's controls in a row under the well.
+constexpr float kOpRuleY = kInspector.y + 144.0f;
+constexpr float kOpTabsY = kInspector.y + 150.0f;
+constexpr float kOpTabH = 22.0f;
+// An even height keeps the envelope's levels (from 12 px under its top to 10 px over its bottom) on whole pixels at 0.5.
+constexpr Rect kOpDisplay{kInspector.x + 16.0f, kOpTabsY + kOpTabH, kInspector.w - 32.0f, 116.0f};
+// The well, the tabs and the display; I/O, with no controls under it, takes it down to the lens's bottom.
+constexpr Rect kOpWell{kOpDisplay.x, kOpTabsY, kOpDisplay.w, kOpDisplay.y + kOpDisplay.h - kOpTabsY};
+constexpr Rect kOpWellTall{kOpDisplay.x, kOpTabsY, kOpDisplay.w, kInspector.y + kInspector.h - 10.0f - kOpTabsY};
+constexpr float kOpControlsY = kOpDisplay.y + kOpDisplay.h + 25.0f; // the controls' knobs' centers
 inline Rect opTab(int tab, bool noise = false) {
-    // UNISON, ENVELOPE, SCOPE, INPUTS, WARP by InspectorTab; along the line ENVELOPE, UNISON, WARP, INPUTS. SCOPE is
-    // no longer a tab of its own (the WARP tab shows the scope; a layout saved on it opens WARP): it sits where WARP
-    // does. A noise operator's are ENVELOPE, SPECTRUM (in UNISON's place) and INPUTS.
-    constexpr float kX[] = {78.0f, 0.0f, 144.0f, 200.0f, 144.0f}, kW[] = {62.0f, 74.0f, 52.0f, 54.0f, 52.0f};
-    constexpr float kNoiseX[] = {78.0f, 0.0f, 144.0f, 168.0f, 144.0f}, kNoiseW[] = {84.0f, 74.0f, 52.0f, 54.0f, 52.0f};
-    return {kInspector.x + 16.0f + (noise ? kNoiseX : kX)[tab], kOpTabsY, (noise ? kNoiseW : kW)[tab], kOpTabH};
+    // UNISON, ENVELOPE, SCOPE, I/O, WARP, KEYS by InspectorTab; along the line ENVELOPE, UNISON, WARP, KEYS, I/O, a
+    // fifth of the well each. SCOPE is no longer a tab of its own (the WARP tab shows the scope; a layout saved on it
+    // opens WARP): it sits where WARP does. A noise operator's are ENVELOPE, SPECTRUM (in UNISON's place), KEYS and
+    // I/O, a quarter each.
+    constexpr int kPlace[] = {1, 0, 2, 4, 2, 3}, kNoisePlace[] = {1, 0, 2, 3, 2, 2};
+    const float w = (kOpWell.w - 8.0f) / (noise ? 4.0f : 5.0f);
+    return {kOpWell.x + 4.0f + (noise ? kNoisePlace : kPlace)[tab] * w, kOpTabsY, w, kOpTabH};
+}
+// The ring in an operator page tab's upper right while one of its controls is modulated (kTabRingRadius).
+inline Point opTabRing(int tab, bool noise = false) {
+    const Rect r = opTab(tab, noise);
+    return {r.x + r.w - 4.0f, r.y + 4.0f}; // above the name's caps, which a wide name (ENVELOPE) runs out under
+
 }
 // Wave: its display (the scope; with no note, the operator's cycles as its warp reads them, or the note's when
 // synced, the cycle buttons in its top right corner), then the warps' buttons, the amount's knob and the NOTE
 // (note sync) switch along the row under it.
-constexpr Rect kScopeRect{kInspector.x + 16.0f, kInspector.y + 184.0f, kInspector.w - 32.0f, 116.0f};
+constexpr Rect kScopeRect = kOpDisplay;
 inline Rect warpButton(int warp) {
-    return {kInspector.x + 16.0f + warp * 28.0f, kInspector.y + 306.0f, 28.0f, 22.0f};
+    return {kInspector.x + 16.0f + warp * 26.0f, kOpControlsY - 11.0f, 26.0f, 22.0f};
 }
-constexpr Point kWarpAmountKnob{kInspector.x + 210.0f, kInspector.y + 314.0f};
-constexpr Rect kSyncButton{kInspector.x + kInspector.w - 16.0f - 46.0f, kInspector.y + 306.0f, 46.0f, 22.0f};
-// Inputs: a row per route into the operator, its source's name, its mode's buttons, the mode's name and its depth,
-// with room under the depth for its modulations' handles. Past the rows the tab holds, they scroll, with a bar at
-// their right; drawn and hit within kInputsList, which leaves room for the ranges on the first row's depth's top.
-constexpr float kInputsTop = kInspector.y + 186.0f;
-constexpr float kInputsBottom = kInspector.y + kInspector.h - 8.0f;
+constexpr Point kWarpAmountKnob{kInspector.x + 210.0f, kOpControlsY};
+constexpr Rect kSyncButton{kInspector.x + kInspector.w - 16.0f - 32.0f, kOpControlsY - 11.0f, 32.0f, 22.0f};
+// Keys: keyboard level scaling's display, the keys across (MIDI 0 to 127) and the level up and down (kKeyScaleTopDb at
+// its top, kKeyScaleBottomDb at its bottom), each side's curve switch in its top corners; the breakpoint's and the
+// depths' knobs in the row under the well.
+constexpr Rect kKeyScaleRect = kOpDisplay;
+constexpr float kKeyScaleTopDb = 24.0f, kKeyScaleBottomDb = -48.0f;
+inline Rect keyScalePlot() {
+    return {kKeyScaleRect.x + 10.0f, kKeyScaleRect.y + 25.0f, kKeyScaleRect.w - 20.0f, kKeyScaleRect.h - 37.0f};
+}
+inline float keyScaleX(double key) {
+    const Rect r = keyScalePlot();
+    return r.x + static_cast<float>(std::clamp(key, 0.0, 127.0) / 127.0) * r.w;
+}
+inline double keyScaleKey(float x) { // the key at x, held to the keys
+    const Rect r = keyScalePlot();
+    return std::clamp(static_cast<double>((x - r.x) / r.w) * 127.0, 0.0, 127.0);
+}
+inline float keyScaleY(double db) {
+    const Rect r = keyScalePlot();
+    const double held = std::clamp(db, static_cast<double>(kKeyScaleBottomDb), static_cast<double>(kKeyScaleTopDb));
+    return r.y + static_cast<float>((kKeyScaleTopDb - held) / (kKeyScaleTopDb - kKeyScaleBottomDb)) * r.h;
+}
+inline double keyScaleDbAt(float y) {
+    const Rect r = keyScalePlot();
+    return kKeyScaleTopDb - static_cast<double>((y - r.y) / r.h) * (kKeyScaleTopDb - kKeyScaleBottomDb);
+}
+// The key a depth's handle sits on (side 1 the left depth's, 2 the right's): near the display's end on its side, where
+// the curve has moved several times its depth, so a pixel moves the depth in fine steps; at least an octave out from
+// the breakpoint, for a side too short for that.
+inline double keyDepthHandleKey(int side, double breakpoint) {
+    const Rect r = keyScalePlot();
+    return side == 1 ? std::min(keyScaleKey(r.x + 10.0f), breakpoint - 12.0)
+                     : std::max(keyScaleKey(r.right() - 10.0f), breakpoint + 12.0);
+}
+// A side's curve switch (0 the left side's, 1 the right's): EXP, lit while it is exponential.
+inline Rect keyCurveButton(int side) {
+    return {side == 0 ? kKeyScaleRect.x + 6.0f : kKeyScaleRect.right() - 6.0f - 34.0f, kKeyScaleRect.y + 5.0f, 34.0f,
+            16.0f};
+}
+// Break, L Depth, R Depth and Rate Scaling (the Rate/Level envelope's, keyboard scaling on a DX7), a quarter each.
+inline Point keyScaleKnob(int knob) {
+    return {kOpDisplay.x + kOpDisplay.w * (knob + 0.5f) / 4.0f, kOpControlsY};
+}
+// I/O: under an INPUTS heading a row per route into the node, its source's name, its mode's buttons (into an
+// operator; else the source's title in their place), the mode's name and its depth, with room under the depth for its
+// modulations' handles, and its feedback's; under an OUTPUTS heading, kIoGap further down, a row per route out of it,
+// as an input's (into a filter or shaper, its title in the modes' place), and its line to OUT's; a section with no
+// route a line saying so, kIoNoneH tall. All inside a well: an operator's on its I/O tab, from kInputsTop down to the
+// lens's bottom, a filter's and a shaper's under its display, from kBoxIoTop. Past what it holds, they scroll, with a
+// bar at their right; drawn and hit within ioList(), which leaves room for the ranges on the first row's depth's top.
+constexpr float kInputsTop = kOpDisplay.y + 8.0f;
+constexpr float kBoxIoTop = kInspector.y + 246.0f;
+constexpr float kIoHeadH = 22.0f, kIoNoneH = 24.0f, kIoGap = 6.0f;
+constexpr float kInputsBottom = kOpWellTall.y + kOpWellTall.h - 4.0f;
 constexpr float kInputsStep = 30.0f;
 constexpr float kInputsRowSpan = 28.0f; // a row and the handles under its depth
-constexpr Rect kInputsList{kInspector.x + 8.0f, kInputsTop - 3.0f, kInspector.w - 16.0f, kInputsBottom - kInputsTop + 3.0f};
-inline Rect inputsScrollTrack() { return {kInspector.right() - 11.0f, kInputsTop + 1.0f, 4.0f, kInputsBottom - kInputsTop - 2.0f}; }
-inline Rect inputsName(float y) { return {kInspector.x + 16.0f, y, 26.0f, 18.0f}; }
-inline Rect inputsMode(float y, int mode) { return {kInspector.x + 48.0f + mode * 26.0f, y, 26.0f, 18.0f}; }
-inline Rect inputsModeName(float y) { return {kInspector.x + 158.0f, y, 74.0f, 18.0f}; }
-inline Rect inputsDepth(float y) { return {kInspector.x + kInspector.w - 16.0f - 48.0f, y, 48.0f, 18.0f}; }
-// Envelope: the curve, its knobs under it at y + 322.
-constexpr Rect kOpEnvRect{kInspector.x + 16.0f, kInspector.y + 184.0f, kInspector.w - 32.0f, 110.0f};
-// Unison: the knobs at y + 206, where the copies sit under them.
-constexpr float kUnisonKnobsY = kInspector.y + 206.0f;
-constexpr Rect kUnisonRect{kInspector.x + 16.0f, kInspector.y + 248.0f, kInspector.w - 32.0f, 102.0f};
+constexpr Rect ioList(float top) { return {kOpWell.x, top - 3.0f, kOpWell.w, kInputsBottom - top + 3.0f}; }
+inline Rect ioScrollTrack(float top) { return {kOpWell.x + kOpWell.w - 8.0f, top + 1.0f, 6.0f, kInputsBottom - top - 2.0f}; }
+constexpr Rect kInputsList = ioList(kInputsTop);
+inline Rect inputsScrollTrack() { return ioScrollTrack(kInputsTop); }
+// A filter's and a shaper's well, around their lists.
+constexpr Rect kBoxIoWell{kOpWell.x, kBoxIoTop - 6.0f, kOpWell.w, kOpWellTall.y + kOpWellTall.h - kBoxIoTop + 6.0f};
+inline Rect inputsName(float y) { return {kOpWell.x + 8.0f, y, 26.0f, 18.0f}; }
+inline Rect inputsMode(float y, int mode) { return {kOpWell.x + 36.0f + mode * 26.0f, y, 26.0f, 18.0f}; }
+inline Rect inputsModeName(float y) { return {kOpWell.x + 146.0f, y, 66.0f, 18.0f}; }
+inline Rect inputsDepth(float y) { return {kOpWell.right() - 12.0f - 48.0f, y, 48.0f, 18.0f}; }
+// Envelope: the curve on the whole display; in the row under the well, at its left, ADSR over Curve over Rate/Level
+// (their icons, one pill), then the AHDSR's five knobs, or for a drawn envelope One-Shot | Sustain, its sync switch,
+// its Length and, at the right, the pencil that opens its full-size editor, with its Slew between them, or for a
+// Rate/Level envelope its four rates over its four levels, then its Output Level and Amp Mod (its Rate Scaling is on
+// the KEYS tab, as keyboard scaling).
+constexpr Rect kOpEnvRect = kOpDisplay;
+inline Rect opEnvModeButton(int mode) { // 0 ADSR, over 1 Curve, over 2 Rate/Level, in the same place for each
+    return {kOpDisplay.x, kOpDisplay.y + kOpDisplay.h + 4.0f + mode * 18.0f, 26.0f, 18.0f};
+}
+// A Rate/Level envelope's display and well, shorter than the other tabs' for the two rows of knobs under them: its
+// rates (R) over its levels (L), a column a segment under its number, bare knobs (their values in the display's
+// readout), and past a rule its Output Level and Amp Mod between the rows, with their labels.
+constexpr float kOpRateShrink = 22.0f;
+constexpr Rect kOpRateDisplay{kOpDisplay.x, kOpDisplay.y, kOpDisplay.w, kOpDisplay.h - kOpRateShrink};
+constexpr Rect kOpRateWell{kOpWell.x, kOpWell.y, kOpWell.w, kOpWell.h - kOpRateShrink};
+constexpr float kOpRateRowY = kOpRateDisplay.y + kOpRateDisplay.h + 33.0f, kOpRateRowStep = 34.0f;
+inline Point opRateKnob(int segment, int row) { // row 0 the segment's rate, 1 its level
+    return {kOpDisplay.x + 58.0f + static_cast<float>(segment) * 35.0f,
+            kOpRateRowY + static_cast<float>(row) * kOpRateRowStep};
+}
+inline Rect opRateColumnLabel(int segment) { // the segment's number over its column
+    return {opRateKnob(segment, 0).x - 10.0f, kOpRateDisplay.y + kOpRateDisplay.h + 2.0f, 20.0f, 14.0f};
+}
+inline Rect opRateRowLabel(int row) { // R or L, left of its row, right of the modes
+    return {kOpDisplay.x + 28.0f, opRateKnob(0, row).y - 7.0f, 14.0f, 14.0f};
+}
+constexpr float kOpRateRuleX = kOpDisplay.x + 184.0f; // between the last segment's column and Output Level
+inline Point opRateLevelKnob(int knob) { // 0 Output Level, 1 Amp Mod, between the rows, their labels apart
+    return {kOpDisplay.x + (knob == 0 ? 205.0f : 249.0f), kOpRateRowY + 0.5f * kOpRateRowStep};
+}
+// A Rate/Level envelope's plot in its display, as the AHDSR's (see rateShapeOf()).
+constexpr Rect kOpRatePlot{kOpRateDisplay.x + 10.0f, kOpRateDisplay.y + 14.0f, kOpRateDisplay.w - 20.0f,
+                           kOpRateDisplay.h - 24.0f};
+inline Point opEnvKnob(int knob) { // the AHDSR's: Attack, Hold, Decay, Sustain, Release, right of ADSR | Curve
+    constexpr float left = kOpDisplay.x + 32.0f, step = (kOpDisplay.x + kOpDisplay.w - left) / 5.0f;
+    return {left + step * (static_cast<float>(knob) + 0.5f), kOpControlsY};
+}
+inline Rect opEnvSustainButton(int sustain) { // 0 One-Shot, 1 Sustain, as the Curve's clock modes' icons
+    return {kInspector.x + 70.0f + sustain * 26.0f, kOpControlsY - 11.0f, 26.0f, 22.0f};
+}
+inline Rect opEnvSyncButton() { return {kInspector.x + 148.0f, kOpControlsY - 11.0f, 24.0f, 22.0f}; }
+constexpr Point kOpEnvLengthKnob{kInspector.x + 196.0f, kOpControlsY};
+constexpr Point kOpEnvSlewKnob{kInspector.x + 236.0f, kOpControlsY};
+inline Rect opEnvEditButton() { return {kOpDisplay.right() - 26.0f, kOpControlsY - 11.0f, 26.0f, 22.0f}; }
+// A drawn envelope's plot in the display: room above it for its loop's strip, and under it for the ruler's times.
+constexpr Rect kOpEnvPlot{kOpDisplay.x + 10.0f, kOpDisplay.y + 16.0f, kOpDisplay.w - 20.0f, 80.0f};
+// Unison: where the copies sit, over a row of buttons along the well's bottom (how they spread in pitch, then, past a
+// rule, where they sit across), its knobs under the well.
+constexpr float kUnisonKnobsY = kOpControlsY;
+constexpr float kUnisonButtonsH = 28.0f; // the row, at the display's bottom
+constexpr Rect kUnisonRect{kOpDisplay.x, kOpDisplay.y, kOpDisplay.w, kOpDisplay.h - kUnisonButtonsH};
+inline Rect uniCurveButton(int curve) {
+    return {kOpDisplay.x + 6.0f + curve * 26.0f, kOpDisplay.bottom() - kUnisonButtonsH + 2.0f, 26.0f, 22.0f};
+}
+constexpr float kUniRuleX = kOpDisplay.x + 6.0f + 4 * 26.0f + 8.0f; // between the curves and the pans
+inline Rect uniPanButton(int pan) {
+    return {kUniRuleX + 8.0f + pan * 26.0f, kOpDisplay.bottom() - kUnisonButtonsH + 2.0f, 26.0f, 22.0f};
+}
 // A noise operator's spectrum, in Unison's place.
-constexpr Rect kNoiseRect{kInspector.x + 16.0f, kInspector.y + 184.0f, kInspector.w - 32.0f, 110.0f};
+constexpr Rect kNoiseRect = kOpDisplay;
 inline Rect scopeCycleButton(int choice) {
     return {kScopeRect.right() - 6.0f - (3 - choice) * 20.0f, kScopeRect.y + 6.0f, 20.0f, 16.0f};
 }
@@ -147,30 +323,94 @@ inline Rect scopeCycleButton(int choice) {
 inline Rect slopeButton(Rect display) {
     return {display.center().x - 36.0f, display.bottom() + 4.0f, 72.0f, 18.0f};
 }
-// A filter's page: its type buttons across the row under the summary, its response with the slope's list under it.
-inline Rect filterTypeButton(int type) {
-    constexpr float kStep = (kInspector.w - 32.0f + 4.0f) / static_cast<float>(FilterType::Count);
-    return {kInspector.x + 16.0f + type * kStep, kInspector.y + 62.0f, kStep - 4.0f, 22.0f};
+// A Morph filter's slope's list and its notch switch (through the notch rather than the band-pass, the notch's icon),
+// side by side in its place, centered together.
+inline Rect morphSlopeButton(Rect display) {
+    return {display.center().x - 57.0f, display.bottom() + 4.0f, 72.0f, 18.0f};
 }
-constexpr Rect kFilterDisplay{kInspector.x + 16.0f, kInspector.y + 150.0f, kInspector.w - 32.0f, 90.0f};
-inline const Rect kFilterSlopeButton = slopeButton(kFilterDisplay);
-// A shaper's page: its curve's list and the link switch in the row under the summary, with the symmetric switch
-// between them for a Custom curve, then its transfer curve where a filter's response shows.
+inline Rect morphNotchButton(Rect display) {
+    return {display.center().x + 21.0f, display.bottom() + 4.0f, 36.0f, 18.0f};
+}
+// A filter's Model list (for a family of more than one model, see gui/lists.h) and its slope's beside it, in the
+// slope's place under its display, centered together: on a filter's page the model's button with its arrows and icon,
+// on the filter effect's card (`plain`) with neither, its name short. Its list opens wide enough for the models' names.
+inline Rect filterModelButton(Rect display, bool plain) {
+    const float w = plain ? 64.0f : 136.0f;
+    return {display.center().x - 0.5f * (w + 6.0f + 72.0f), display.bottom() + 4.0f, w, 18.0f};
+}
+inline Rect filterModelSlopeButton(Rect display, bool plain) {
+    const Rect model = filterModelButton(display, plain);
+    return {model.right() + 6.0f, model.y, 72.0f, 18.0f};
+}
+inline Rect filterModelMenuButton(Rect button) {
+    return {button.x, button.y, std::max(button.w, 136.0f), button.h};
+}
+// A filter's page: in the row under the summary (where a shaper's curve's list is), its type's list, a place for a
+// family of models' Model list (short, without arrows or icon, as on the filter effect's card) or a morph's notch
+// switch, and its slope's list at the row's right end, each where it is whatever the type, so the type's arrows stay
+// under the mouse; its response under them and its knobs under that, as an operator's page and an effect's card have
+// their display over their knobs, then its I/O list (kBoxIoWell). kFilterTypeButton is the whole row, which the
+// type's list opens under.
+constexpr Rect kFilterTypeButton{kInspector.x + 16.0f, kInspector.y + 62.0f, kInspector.w - 32.0f, 22.0f};
+constexpr float kFilterRowSlopeW = 64.0f, kFilterRowModelW = 58.0f, kFilterRowGap = 6.0f;
+inline Rect filterRowSlopeButton() {
+    return {kFilterTypeButton.x + kFilterTypeButton.w - kFilterRowSlopeW, kFilterTypeButton.y, kFilterRowSlopeW,
+            kFilterTypeButton.h};
+}
+inline Rect filterRowModelButton() { // a morph's notch switch's place too
+    return {filterRowSlopeButton().x - kFilterRowGap - kFilterRowModelW, kFilterTypeButton.y, kFilterRowModelW,
+            kFilterTypeButton.h};
+}
+inline Rect filterTypeButton() {
+    return {kFilterTypeButton.x, kFilterTypeButton.y, filterRowModelButton().x - kFilterRowGap - kFilterTypeButton.x,
+            kFilterTypeButton.h};
+}
+// A Formant or Morph filter's six knobs (its Vowel or Morph after Resonance), a little smaller and closer together
+// than the five the others have.
+constexpr float kFilterSixKnobD = 30.0f;
+// A filter's and a shaper's display under their lists' row, and their knobs' row under it.
+constexpr float kBoxDisplayY = kInspector.y + 92.0f, kBoxKnobsY = kInspector.y + 202.0f;
+inline Point filterSixKnob(int i) {
+    return {kInspector.x + 29.0f + i * 48.0f, kBoxKnobsY};
+}
+// A filter type's icon before its name, on a type list's button or one of its rows.
+inline Rect filterTypeIconRect(Rect row) {
+    return {row.x + 9.0f, row.center().y - 5.0f, 22.0f, 10.0f};
+}
+// A filter's response and a shaper's curve, alike, centered on the page, narrower than it so neither is stretched flat.
+constexpr float kBoxDisplayW = 184.0f;
+constexpr Rect kFilterDisplay{kInspector.x + 0.5f * (kInspector.w - kBoxDisplayW), kBoxDisplayY, kBoxDisplayW, 84.0f};
+// A shaper's page: its curve's list and the link switch in the row under the summary, with a Custom curve's edit
+// button (a pencil, opening its big editor) and symmetric switch between them, or the Stack curve's Stack stepper,
+// then its transfer curve where a filter's response shows, its knobs under it, as a filter's, then its I/O list
+// (kBoxIoWell).
 constexpr Rect kShaperLinkButton{kInspector.x + kInspector.w - 16.0f - 44.0f, kInspector.y + 62.0f, 44.0f, 22.0f};
 constexpr Rect kShaperSymButton{kShaperLinkButton.x - 50.0f, kShaperLinkButton.y, 44.0f, 22.0f};
-inline Rect shaperModeButton(bool custom) {
-    return {kInspector.x + 16.0f, kInspector.y + 62.0f, kInspector.w - 32.0f - (custom ? 100.0f : 50.0f), 22.0f};
+constexpr float kClipEditW = 28.0f; // a Custom curve's edit button beside its list, on a shaper's page and card
+constexpr Rect kShaperEditButton{kShaperSymButton.x - 6.0f - kClipEditW, kShaperLinkButton.y, kClipEditW, 22.0f};
+// The Stack stepper's place: a knob this size, whose field (see View::widgets()) comes out level with LINK and as high
+// (its foot 5.5 px above the knob's), 56 px wide, 6 px clear of LINK's left edge, without a label.
+constexpr float kShaperStackKnob = 32.0f;
+constexpr Point kShaperStackCenter{kShaperLinkButton.x - 6.0f - 28.0f,
+                                   kShaperLinkButton.y + kShaperLinkButton.h + 5.5f - 0.5f * kShaperStackKnob};
+inline Rect shaperModeButton(bool custom, bool stacked = false) {
+    return {kInspector.x + 16.0f, kInspector.y + 62.0f,
+            kInspector.w - 32.0f - (custom    ? kShaperLinkButton.right() - kShaperEditButton.x + 6.0f
+                                    : stacked ? 44.0f + 6.0f + 56.0f + 6.0f
+                                              : 50.0f),
+            22.0f};
 }
-constexpr Rect kShaperDisplay{kInspector.x + 16.0f, kInspector.y + 150.0f, kInspector.w - 32.0f, 112.0f};
+constexpr Rect kShaperDisplay{kInspector.x + 0.5f * (kInspector.w - kBoxDisplayW), kBoxDisplayY, kBoxDisplayW, 84.0f};
 // An operator's wave buttons: the common waves, then "..." with a list of the others.
 constexpr OpWave kCommonWaves[] = {OpWave::Sine, OpWave::Triangle, OpWave::Saw, OpWave::Square, OpWave::Noise};
 constexpr OpWave kMoreWaves[] = {OpWave::Pulse,   OpWave::HalfSine, OpWave::AbsSine, OpWave::AltSine,
                                  OpWave::Organ,   OpWave::Vowel,    OpWave::Custom};
 static_assert(std::size(kCommonWaves) + std::size(kMoreWaves) == static_cast<size_t>(OpWave::Count));
 constexpr int kWaveButtons = static_cast<int>(std::size(kCommonWaves)) + 1;
+// One segmented row at the top of the block's right column.
 inline Rect waveButton(int button) {
-    constexpr float kStep = (kInspector.w - 32.0f + 4.0f) / kWaveButtons;
-    return {kInspector.x + 16.0f + button * kStep, kInspector.y + 62.0f, kStep - 4.0f, 22.0f};
+    const float step = kOpRightW / kWaveButtons;
+    return {kOpRightX + button * step, kOpHeroY, step, kOpWavesH};
 }
 // The list "..." opens, right-aligned under it.
 inline Rect waveMenu() {
@@ -190,21 +430,189 @@ constexpr float kTopRowH = 24.0f; // the preset bar's and the toolbar's height, 
 // Tabs of the routing panel, one per RoutingView: folder tabs from the row's top down onto the panels' top edge,
 // the first one's left side over the panel's left edge, which it runs on into while it is shown.
 constexpr float kViewTabH = kPanelsTop - kTopRowY;
+// By RoutingView: SEQ's sits between FX's and MODS's.
 constexpr Rect kViewTabs[] = {{16.0f, kTopRowY, 96.0f, kViewTabH},
                                {116.0f, kTopRowY, 88.0f, kViewTabH},
                                {208.0f, kTopRowY, 64.0f, kViewTabH},
-                               {276.0f, kTopRowY, 76.0f, kViewTabH}};
+                               {344.0f, kTopRowY, 76.0f, kViewTabH},
+                               {276.0f, kTopRowY, 64.0f, kViewTabH}};
 constexpr float kViewTabRadius = kRadiusCard; // its top corners
+// The dot in a view tab's upper right while what it shows is at work (an effect switched on, the sequencer on;
+// kTabDotRadius).
+inline Point viewTabDot(int view) {
+    return {kViewTabs[view].x + kViewTabs[view].w - 9.0f, kViewTabs[view].y + kViewTabs[view].h * 0.5f - 4.0f};
+}
 constexpr float kViewTabFlare = 6.0f;  // the shown one's curves into the panel's edge
+// ALGORITHM, at the row's right end over the routing panel's, with ROUTING and MATRIX: it opens the panel of the
+// classic algorithms (kAlgorithms) under it, right-aligned with the routing panel and over the graph or matrix, the
+// inspector left in view. The panel has a title row with a switch between the sets at its right (6 | 4 | 3 | 2, how
+// many operators they use, "Operators" before it), a thumbnail a cell, kAlgorithmCols to a row, and a foot under a
+// line, which names the thumbnail under the mouse. Six operators' four rows of them end clear of the ghosts the graph
+// docks at its bottom right (see RoutingPanel::widgets()).
+constexpr Rect kAlgorithmButton{kRouting.x + kRouting.w - 190.0f, kTopRowY + 4.0f, 190.0f, 24.0f}; // "4-OP 8" fits on it
+constexpr int kAlgorithmCols = 8;
+constexpr float kAlgorithmCellW = 72.0f, kAlgorithmCellH = 58.0f, kAlgorithmGap = 6.0f, kAlgorithmPad = 14.0f;
+constexpr float kAlgorithmTitleH = 32.0f, kAlgorithmFootH = 34.0f;
+constexpr float kAlgorithmPanelW = 2.0f * kAlgorithmPad + kAlgorithmCols * kAlgorithmCellW + (kAlgorithmCols - 1) * kAlgorithmGap;
+inline Rect algorithmPanel(int count) {
+    const int rows = (count + kAlgorithmCols - 1) / kAlgorithmCols;
+    return {kRouting.x + kRouting.w - kAlgorithmPanelW, kPanelsTop + 4.0f, kAlgorithmPanelW,
+            kAlgorithmPad + kAlgorithmTitleH + rows * kAlgorithmCellH + (rows - 1) * kAlgorithmGap + kAlgorithmFootH};
+}
+inline Rect algorithmCell(int count, int i) {
+    const Rect p = algorithmPanel(count);
+    return {p.x + kAlgorithmPad + (i % kAlgorithmCols) * (kAlgorithmCellW + kAlgorithmGap),
+            p.y + kAlgorithmPad + kAlgorithmTitleH + (i / kAlgorithmCols) * (kAlgorithmCellH + kAlgorithmGap),
+            kAlgorithmCellW, kAlgorithmCellH};
+}
+// The switch's button for the set at `set` in kAlgorithmSets (6 first), in the title row at its right; its label
+// goes before the first.
+constexpr int kAlgorithmSetCount = 4;
+inline Rect algorithmSetButton(int count, int set) {
+    constexpr float kW = 32.0f;
+    const Rect p = algorithmPanel(count);
+    return {p.right() - kAlgorithmPad - (kAlgorithmSetCount - set) * kW, p.y + kAlgorithmPad, kW, 22.0f};
+}
 // The FX view covers the routing panel and the inspector: one card per effect,
 // left to right in processing order, then a card to add one; kVisibleFx at a time.
 constexpr Rect kFxPanel{16.0f, kPanelsTop, kRouting.x + kRouting.w - 16.0f, kRouting.h};
+// The full-size shape editors (a Curve's, an operator's envelope's, the note source's and velocity's curves): as wide as
+// the routing panel, in the middle of the panels' row, over the inspector too.
+constexpr Rect kShapeEditorPanel{kFxPanel.x + 0.5f * (kFxPanel.w - kRouting.w), kPanelsTop, kRouting.w, kRouting.h};
 constexpr int kVisibleFx = 6;
 constexpr float kFxGap = 22.0f; // room for the plus that adds an effect between two cards
 // The row's first card starts a gap in from the clip it scrolls in (see fxCardClip()), for the arrow before it.
 constexpr float kFxRowLeft = 8.0f + kFxGap;
 constexpr float kFxCardW = (kFxPanel.w - kFxRowLeft - 16.0f - (kVisibleFx - 1) * kFxGap) / kVisibleFx;
 constexpr float kFxTop = kRouting.y + 48.0f;
+// The SEQ view covers them too, at its full size the modulation panel under them as well (kModPanel, whose bottom it
+// shares), so it is as tall as both and the gap between; at its half size (EditorSettings::seqFull off) only them, as
+// the FX view does: the sequencer's settings on a card where the inspector floats, and the roll of the pattern picked
+// in the rest, under a row of tools: the piano keys at its left, the bars over it, a lane of one value a note under it
+// and the lane's tabs under that. Its rows are kSeqRowH high, as many as fit.
+constexpr Rect kSeqPanel{kFxPanel.x, kPanelsTop, kFxPanel.w, kRouting.h + 16.0f + 258.0f};
+// The editor's band the SEQ view keeps to, as kPanelsBand is the panels' row's (see View::panelsBand()).
+constexpr Rect kSeqBand{0.0f, kHeaderH, View::kWidth, kSeqPanel.y + kSeqPanel.h - kHeaderH};
+constexpr Rect kSeqCard = kInspector;
+constexpr float kSeqCardX = kSeqCard.x + 12.0f;       // the card's labels
+constexpr float kSeqCardControls = kSeqCard.x + 76.0f; // and the controls after them
+constexpr Rect kSeqTools{kRouting.x + 4.0f, kPanelsTop + 10.0f, 1172.0f - kRouting.x - 4.0f, 24.0f};
+constexpr float kSeqKeysW = 44.0f, kSeqRulerH = 20.0f, kSeqLaneH = 52.0f, kSeqLaneTabsH = 22.0f, kSeqRowH = 10.0f;
+constexpr float kSeqScrollW = 12.0f;     // the rows' scroll bar, at the grid's right
+constexpr float kSeqLaneTabStep = 76.0f; // a lane's tab and the gap after it
+constexpr float kSeqMacroRowH = 22.0f;
+// The tools over the roll, left to right: Select | Draw | Bend, SNAP and its list's button, x2 and /2; then from the
+// right the bin, MUTE and SLIDE, and left of them the field of the notes picked (NOTE, VEL, CHANCE, LEN, OFFSET, BEND).
+constexpr float kSeqToolW = 28.0f;
+constexpr int kSeqToolCount = 3;
+constexpr Rect seqToolButton(int b) { return {kSeqTools.x + static_cast<float>(b) * kSeqToolW, kSeqTools.y, kSeqToolW, kSeqTools.h}; }
+constexpr Rect seqSnapButton() { return {kSeqTools.x + 126.0f, kSeqTools.y, 76.0f, kSeqTools.h}; }
+// SNAP's label, between the tools and its list's button, against the button (right-aligned, 6 px before it).
+constexpr Rect kSeqSnapLabel{kSeqTools.x + kSeqToolCount * kSeqToolW + 4.0f, kSeqTools.y + 1.0f,
+                             seqSnapButton().x - 6.0f - (kSeqTools.x + kSeqToolCount * kSeqToolW + 4.0f), 22.0f};
+constexpr Rect seqStretchButton(int b) { return {kSeqTools.x + 208.0f + (b > 0 ? 0.0f : 30.0f), kSeqTools.y, 28.0f, kSeqTools.h}; }
+constexpr Rect seqClearButton() { return {kSeqTools.x + kSeqTools.w - 26.0f, kSeqTools.y, 26.0f, kSeqTools.h}; }
+constexpr Rect seqFlagButton(int flag) { // Slide, then Mute, left of the bin
+    return {seqClearButton().x - 8.0f - (flag == 0 ? 104.0f : 50.0f), kSeqTools.y, flag == 0 ? 52.0f : 50.0f, kSeqTools.h};
+}
+constexpr int kSeqFieldCount = 6;
+constexpr float kSeqFieldWidths[kSeqFieldCount] = {66.0f, 58.0f, 86.0f, 58.0f, 80.0f, 66.0f};
+constexpr Rect seqFieldRect(int field) { // left of Slide, the note first
+    float x = seqFlagButton(0).x - 8.0f;
+    for (int f = kSeqFieldCount - 1; f >= field; --f)
+        x -= kSeqFieldWidths[f];
+    return {x, kSeqTools.y, kSeqFieldWidths[field], kSeqTools.h};
+}
+static_assert(seqFieldRect(0).x >= seqStretchButton(-2).x + seqStretchButton(-2).w + 8.0f, "the field reaches the tools");
+// The lane's tabs: Velocity, Chance, Bend, Mod Wheel, then the macros' (see SeqRoll::macroTab).
+constexpr int kSeqLaneTabCount = 4;
+// The roll's places, down to the panel's bottom less 10 px (`bottom`): its box, the keys, the grid and the rows' scroll
+// bar, the ruler over them, the lane and its tabs under them, and after the lane's tabs the macros' curves: one more
+// tab, wider for its macro's number and its arrow, and over it the list of macros it opens.
+struct SeqRoll {
+    Rect box, keys, grid, scrollY, ruler, laneArea, laneTabs, macroTab, macroList;
+};
+constexpr SeqRoll seqRollTo(float bottom) {
+    SeqRoll r{};
+    const float top = kSeqTools.y + kSeqTools.h + 8.0f;
+    r.box = {kSeqTools.x, top, kSeqTools.w, bottom - 10.0f - top};
+    r.keys = {r.box.x, r.box.y + kSeqRulerH, kSeqKeysW, r.box.h - kSeqRulerH - kSeqLaneH - kSeqLaneTabsH};
+    r.grid = {r.keys.x + r.keys.w, r.keys.y, r.box.x + r.box.w - r.keys.x - r.keys.w - kSeqScrollW, r.keys.h};
+    r.scrollY = {r.grid.x + r.grid.w + 3.0f, r.grid.y + 2.0f, 6.0f, r.grid.h - 4.0f};
+    r.ruler = {r.grid.x, r.box.y, r.grid.w, kSeqRulerH};
+    r.laneArea = {r.grid.x, r.grid.y + r.grid.h, r.grid.w, kSeqLaneH};
+    r.laneTabs = {r.box.x, r.laneArea.y + r.laneArea.h, r.box.w, kSeqLaneTabsH};
+    r.macroTab = {r.grid.x + kSeqLaneTabCount * kSeqLaneTabStep, r.laneTabs.y + 3.0f, 92.0f, r.laneTabs.h - 6.0f};
+    r.macroList = {r.macroTab.x, r.macroTab.y - 4.0f - (8.0f + 8.0f * kSeqMacroRowH), 180.0f, 8.0f + 8.0f * kSeqMacroRowH};
+    return r;
+}
+constexpr SeqRoll kSeqFullRoll = seqRollTo(kSeqPanel.y + kSeqPanel.h);
+constexpr SeqRoll kSeqHalfRoll = seqRollTo(kFxPanel.y + kFxPanel.h);
+constexpr const SeqRoll &seqRoll(bool full) { return full ? kSeqFullRoll : kSeqHalfRoll; }
+// The full size's, by name.
+constexpr Rect kSeqBox = kSeqFullRoll.box;
+constexpr Rect kSeqKeys = kSeqFullRoll.keys;
+constexpr Rect kSeqGrid = kSeqFullRoll.grid;
+constexpr Rect kSeqScrollYTrack = kSeqFullRoll.scrollY;
+constexpr Rect kSeqRuler = kSeqFullRoll.ruler;
+constexpr Rect kSeqLaneArea = kSeqFullRoll.laneArea;
+constexpr Rect kSeqLaneTabs = kSeqFullRoll.laneTabs;
+constexpr Rect kSeqMacroTab = kSeqFullRoll.macroTab;
+constexpr Rect kSeqMacroList = kSeqFullRoll.macroList;
+// The macros' tab in two parts: its label, the macro it shows, and at its right end the arrow that opens their list.
+constexpr float kSeqMacroArrowW = 20.0f;
+constexpr Rect seqMacroLabel(Rect tab) { return {tab.x, tab.y, tab.w - kSeqMacroArrowW, tab.h}; }
+constexpr Rect seqMacroArrow(Rect tab) { return {tab.x + tab.w - kSeqMacroArrowW, tab.y, kSeqMacroArrowW, tab.h}; }
+constexpr Rect seqMacroRow(Rect list, int macro) {
+    return {list.x + 4.0f, list.y + 4.0f + static_cast<float>(macro) * kSeqMacroRowH, list.w - 8.0f, kSeqMacroRowH};
+}
+// The card's rows, from its top: its title, PATTERN, PLAY, two rows of knobs, ORDER and ROOT, SCALE and FOLD.
+constexpr float kSeqTitleY = kSeqCard.y + 12.0f;
+constexpr float kSeqPatternY = kSeqCard.y + 46.0f;
+constexpr float kSeqPlayY = kSeqCard.y + 88.0f; // clear of PATTERN's modulation under it
+constexpr float kSeqKnobD = 42.0f;                 // the knobs' size
+constexpr float kSeqKnobsY = kSeqCard.y + 142.0f; // the first row's knobs' centers
+constexpr float kSeqKnobStep = 78.0f;              // to the second row's
+constexpr float kSeqOrderY = kSeqCard.y + 290.0f;
+constexpr float kSeqScaleY = kSeqCard.y + 322.0f;
+// PATTERN's four buttons as one row, and under it, while it is modulated, its modulation's reach from A's middle to
+// D's (seqPatternReach()) and its depth handles under that, centered on the row, as a knob's are under it.
+inline Rect seqPatternRow() { return {kSeqCardControls, kSeqPatternY, 3.0f * 30.0f + 28.0f, 22.0f}; }
+inline Rect seqPatternReach() {
+    const Rect row = seqPatternRow();
+    return {row.x + 14.0f, row.bottom() + 3.0f, 90.0f, 1.5f};
+}
+constexpr float kSeqPatternHandlesY = kSeqPatternY + 22.0f + 11.0f; // the depth handles' centers
+// The Play button, at the Pattern row's right end, clear of the buttons and their modulation's reach.
+constexpr Rect kSeqPreviewButton{kSeqCard.x + kSeqCard.w - 12.0f - 64.0f, kSeqPatternY, 64.0f, 22.0f};
+// The card's switch between the view's full and half size, left of its power switch: the Curve card's expand and
+// collapse button.
+constexpr Rect kSeqSizeButton{kSeqCard.x + kSeqCard.w - 12.0f - 26.0f - 4.0f - 26.0f, kSeqTitleY, 26.0f, 22.0f};
+inline Rect seqKnobCenterRect(int i) { // the place of knob `i` of the eight, as knobRect() takes it
+    return {kSeqCard.x + 16.0f + 268.0f / 4.0f * (static_cast<float>(i % 4) + 0.5f), kSeqKnobsY + (i / 4) * kSeqKnobStep,
+            0.0f, 0.0f};
+}
+// At the full size, under the card, down to the panel's bottom (as far in as the card from its top), the patterns' overview: a card
+// like it, its title, then a tile a pattern, A to D, one under another: its letter at its left and its notes drawn
+// small after it, across the longest pattern's length (see SeqPanel::paintSeqTile()). A click on a tile shows its
+// pattern; a tile dragged onto another copies its pattern there.
+constexpr Rect kSeqOverview{kSeqCard.x, kSeqCard.y + kSeqCard.h + 8.0f, kSeqCard.w,
+                            kSeqPanel.y + kSeqPanel.h - 6.0f - (kSeqCard.y + kSeqCard.h + 8.0f)};
+constexpr float kSeqOverviewTitleY = kSeqOverview.y + 12.0f;
+constexpr float kSeqTileGap = 6.0f;
+constexpr float kSeqTileTop = kSeqOverview.y + 42.0f;
+constexpr float kSeqTileH =
+    (kSeqOverview.y + kSeqOverview.h - 12.0f - kSeqTileTop - (kSeqPatterns - 1) * kSeqTileGap) / kSeqPatterns;
+constexpr float kSeqTileLetterW = 26.0f; // the letter's place at the tile's left; the notes take the rest
+inline Rect seqTile(int pattern) {
+    return {kSeqOverview.x + 12.0f, kSeqTileTop + static_cast<float>(pattern) * (kSeqTileH + kSeqTileGap),
+            kSeqOverview.w - 24.0f, kSeqTileH};
+}
+inline Rect seqTileNotes(Rect tile) {
+    return {tile.x + kSeqTileLetterW, tile.y + 6.0f, tile.w - kSeqTileLetterW - 8.0f, tile.h - 12.0f};
+}
+static_assert(kSeqTileH >= 40.0f);
+
 // The MODS view covers them too: a row per modulation under the columns' names (the count at the right of their
 // row), scrolling with a bar at the right. Within a row, from its left: the bypass dot, the source and its polarity
 // switch, an arrow, the target, the depth bar with its value, the Amount bar with its value, the aux and the remove
@@ -217,7 +625,7 @@ inline Rect modsRow(float row) { // row: counted from the list's top, fractions 
     return {kModsList.x, kModsList.y + row * kModsRowStep, kModsList.w, kModsRowH};
 }
 inline Rect modsScrollTrack() {
-    return {kModsList.right() + 6.0f, kModsList.y + 2.0f, 4.0f, kModsList.h - 4.0f};
+    return {kModsList.right() + 5.0f, kModsList.y + 2.0f, 6.0f, kModsList.h - 4.0f};
 }
 // The columns, as x within a row and width.
 struct ModsColumn {
@@ -228,9 +636,18 @@ constexpr ModsColumn kModsBypass{4.0f, 18.0f}, kModsSource{26.0f, 130.0f}, kMods
     kModsScale{736.0f, 100.0f},
     kModsAux{890.0f, 196.0f}, kModsRemove{1104.0f, 24.0f}, kModsAdd{4.0f, 178.0f};
 inline Rect modsCell(Rect row, ModsColumn column) { return {row.x + column.x, row.y, column.w, row.h}; }
-// A text field's x at its right end, which empties it, and where its text goes: after the magnifier, short of the x.
-inline Rect fieldClear(Rect field) { return {field.right() - 22.0f, field.y + 3.0f, 18.0f, 18.0f}; }
+// A depth bar's track (a MODS row's, a pill's list's): in from its ends by its handle's radius, so the handle at
+// either end stays clear of the depth after it.
+inline Rect slotBarTrack(Rect bar) { return {bar.x + 5.0f, bar.y, bar.w - 10.0f, bar.h}; }
+// A text field's x at its right end, centered on its height, which empties it, and where its text goes: after the
+// magnifier, short of the x.
+inline Rect fieldClear(Rect field) {
+    return {field.right() - 22.0f, field.y + (field.h - 18.0f) * 0.5f, 18.0f, 18.0f};
+}
 inline Rect fieldTyped(Rect field) { return {field.x + 26.0f, field.y, field.w - 26.0f - 24.0f, field.h}; }
+// Where a form's field (the Save dialog's, the name form's) shows its text: inside its sides, its whole height, so
+// what hangs below the line (an underscore, a g) isn't clipped away.
+inline Rect formFieldTyped(Rect field) { return {field.x + 10.0f, field.y, field.w - 20.0f, field.h}; }
 // The MODS view's filter, at the right end of the columns' names: a magnifier, or open, a field over the count.
 constexpr float kModsFilterW = 200.0f;
 inline Rect modsFilter(bool open) {
@@ -242,6 +659,7 @@ inline Rect modsFilter(bool open) {
 constexpr float kCascadeItemH = 22.0f;
 constexpr float kCascadeHeaderH = 20.0f;
 constexpr float kCascadePad = 4.0f;
+constexpr int kCascadeColumnRows = 16; // the most sources a list of them has in a column, past which it goes on beside it
 // The target menu's search, atop its first level, which is at least as wide as kCascadeSearchW; the most targets it
 // lists.
 constexpr float kCascadeSearchH = 30.0f;
@@ -311,9 +729,9 @@ constexpr Color kMeterRed = Color::hex(0xEF4444);
 // param to modulate it, click it to bring its card into view) and the buttons
 // that add sources, then the sources' cards, kVisibleCards at a time, in the
 // order they show (UiLayout::sourceOrder).
-// Open, tall enough for a card's button under its display to end 12 px above its bottom.
+// Tall enough for a card's button under its display to end 12 px above its bottom. The SEQ view covers it.
 constexpr Rect kModPanel{16.0f, kPanelsTop + 372.0f + 16.0f, 1168.0f, 258.0f};
-constexpr float kModBarH = 42.0f; // the title row: all that shows while collapsed
+static_assert(kModPanel.y + kModPanel.h == kSeqPanel.y + kSeqPanel.h);
 constexpr int kVisibleCards = 4;
 constexpr float kCardGap = 12.0f;
 constexpr float kCardW = (kModPanel.w - 24.0f - (kVisibleCards - 1) * kCardGap) / kVisibleCards;
@@ -321,33 +739,44 @@ constexpr float kCardTop = kModPanel.y + 44.0f;
 constexpr float kCardH = kModPanel.y + kModPanel.h - 18.0f - kCardTop; // the scrollbar goes under them
 constexpr float kAddSourceX = kModPanel.x + 112.0f;
 
-inline Rect modPanel(bool collapsed) {
-    return {kModPanel.x, kModPanel.y, kModPanel.w, collapsed ? kModBarH : kModPanel.h};
-}
-
-inline Rect sourcesToggle() {
+// The panel's title, at its top left; the keyboard strip's chevron and title sit as far into it (keysToggle()).
+inline Rect modTitle() {
     return {kModPanel.x + 8.0f, kModPanel.y + 8.0f, 100.0f, 26.0f};
 }
 
 // Every card's title row, an effect's, a source's or a split's: its mark (the effect's icon or the source's handle) and
-// its name at the left; at the right the fold button, the power switch (a split has none) and the cross. Its name
-// stops short of the fold button (cardTitleRight()).
+// its name at the left; at the right, from the corner in, the cross, the power switch (a split has none), the buttons
+// beside it (`tools` of them: a Curve card's), all always shown, then the fold button, which shows while the mouse is
+// over the card: what always shows packs against the corner and never moves. Its name stops short of the fold button
+// (cardTitleRight()). An effect card in the effects graph's inspector has no fold or cross (its node's cross removes
+// it): its power switch takes the cross's corner (`cross` false), and its name goes up to it.
+// An effect card's (or a split container's) title: its box, 20 px tall, this far down the card, which centers its
+// name on the title row's icon and buttons (cardFold(), cardPower(), cardClose()).
+constexpr float kCardTitleY = 7.5f;
+constexpr float kCardToolW = 28.0f, kCardToolStep = 34.0f; // a title row's always-shown buttons, and their spacing
 inline Rect cardClose(Rect card) {
     return {card.right() - 22.0f, card.y + 8.0f, 14.0f, 21.0f};
 }
-inline Rect cardPower(Rect card) {
-    return {card.right() - 44.0f, card.y + 8.5f, 20.0f, 19.0f};
+// The power switch: 6 px clear of the cross beside it, or in the cross's corner where there is none.
+inline Rect cardPower(Rect card, bool cross = true) {
+    return {card.right() - (cross ? 48.0f : 28.0f), card.y + 8.5f, 20.0f, 19.0f};
 }
-// An effect card in the effects graph's inspector has no cross (its node's removes it): its power switch takes the
-// cross's corner, and its name goes up to it.
-inline Rect cardPowerInGraph(Rect card) {
-    return {card.right() - 28.0f, card.y + 8.5f, 20.0f, 19.0f};
+// The always-shown button `i` places left of the power switch, from the right.
+inline Rect cardTool(Rect card, int i) {
+    return {cardPower(card).x - 4.0f - kCardToolW - static_cast<float>(i) * kCardToolStep, card.y + 7.0f, kCardToolW,
+            22.0f};
 }
-inline Rect cardFold(Rect card, bool power = true) {
-    return {(power ? cardPower(card).x : cardClose(card).x) - 16.0f, card.y + 9.0f, 14.0f, 19.0f};
+// The fold button: 6 px clear of what is right of it (as the power switch is of the cross), the name stopping as far
+// short of it on its left.
+constexpr float kCardFoldGap = 6.0f;
+inline Rect cardFold(Rect card, bool power = true, int tools = 0) {
+    const float edge = !power     ? cardClose(card).x
+                       : tools > 0 ? cardTool(card, tools - 1).x - 2.0f
+                                   : cardPower(card).x;
+    return {edge - kCardFoldGap - 14.0f, card.y + 9.0f, 14.0f, 19.0f};
 }
-inline float cardTitleRight(Rect card, bool power = true) {
-    return cardFold(card, power).x - 3.0f;
+inline float cardTitleRight(Rect card, bool power = true, int tools = 0) {
+    return cardFold(card, power, tools).x - kCardFoldGap;
 }
 
 // A card by its screen place: 0..3, fractions while it scrolls.
@@ -357,8 +786,9 @@ inline Rect sourceCard(float card, float span = 1.0f) {
 }
 // A folded card is a narrow strip: its handle, a grip, its switch and cross, then its name down the rest, which
 // unfolds it. An effect card folds much the same way: its icon, which switches it, then its cross and its name.
-// That strip is as wide as the icon's (or the handle's) place at the title's left, so it stays put as the card folds.
-constexpr float kSourceHandleX = 14.0f; // the handle's left edge, from the card's
+// That strip is as wide as the icon's (or the handle's) place at the title's left, so it stays put as the card folds:
+// a source's as narrow as an effect's, its handle as far in from the card's edge as an effect's icon.
+constexpr float kSourceHandleX = 9.0f; // the handle's left edge, from the card's
 constexpr float kSourceHandleY = 8.0f;  // and its top
 constexpr float kSourceHandleW = 20.0f;
 constexpr float kFoldedSource = (2.0f * kSourceHandleX + kSourceHandleW + kCardGap) / (kCardW + kCardGap);
@@ -373,32 +803,26 @@ inline Rect lfoCardPlot(float card) {
     const Rect p = sourceCard(card, kWideSource);
     return {p.x + 281.0f, p.y + 44.0f, 264.0f, 102.0f};
 }
-// Under the plot's frame, at its left: the point under the mouse in numbers.
-inline Rect lfoCardReadout(float card) {
-    const Rect plot = lfoCardPlot(card);
-    return {plot.x - 8.0f, plot.bottom() + 16.0f, 120.0f, 22.0f};
-}
-// Right of it, the grid's steppers, across (axis 0) then up and down: each an arrow, then a step down (part 0), its
-// count (1) and a step up (2).
+// Under the plot, along its left: Points | Steps and Snap (see lfoModeButton()), then the grid's steppers, across
+// (axis 0) then up and down: each an arrow, then a step down (part 0), its count (1) and a step up (2).
 inline Rect lfoCardGridButton(float card, int axis, int part) {
     constexpr float kX[] = {14.0f, 32.0f, 54.0f}, kW[] = {18.0f, 22.0f, 18.0f};
-    const Rect readout = lfoCardReadout(card);
-    return {readout.x + 128.0f + axis * 76.0f + kX[part], readout.y + 2.0f, kW[part], 18.0f};
+    const Rect plot = lfoCardPlot(card);
+    return {plot.x + 90.0f + axis * 88.0f + kX[part], plot.bottom() + 18.0f, kW[part], 18.0f};
 }
-// Its title row's buttons, by what they do: back to a normal card (0), the shape's reset (1) and the full-size editor
-// (2). Left to right, set off from the fold button: the reset, back to a normal card, the full-size editor.
+// Its title row's buttons, by what they do: back to a normal card (0) and the full-size editor (2), beside the power
+// switch (cardTool()), left to right. The shape's reset (1) is the first of its tools (see lfoToolButton()).
+constexpr int kWideSourceTools = 2;
 inline Rect lfoCardButton(float card, int button) {
-    constexpr float kFromRight[] = {1.0f, 2.0f, 0.0f};
-    const Rect p = sourceCard(card, kWideSource);
-    return {p.right() - 120.0f - kFromRight[button] * 34.0f, p.y + 7.0f, 28.0f, 22.0f};
+    return cardTool(sourceCard(card, kWideSource), button == 0 ? 1 : 0);
 }
 // The dashed card after the sources, as tall as a card and narrower: it opens the list of source types.
 constexpr float kSourceShadowGap = 10.0f;
 constexpr float kSourceShadowW = (kCardH - kSourceShadowGap) * 0.5f;
 constexpr int kSourceTypes = static_cast<int>(SourceType::Count) - 1; // without None
-// The types it lists, in its order: the ones that run as LFOs first.
-constexpr SourceType kSourceMenuOrder[] = {SourceType::Lfo, SourceType::Curve, SourceType::Random, SourceType::Env,
-                                           SourceType::Follower, SourceType::Midi};
+// The types it lists, in its order.
+constexpr SourceType kSourceMenuOrder[] = {SourceType::Env,    SourceType::Lfo,      SourceType::Curve,
+                                           SourceType::Random, SourceType::Follower, SourceType::Midi};
 static_assert(std::size(kSourceMenuOrder) == static_cast<size_t>(kSourceTypes));
 // That list, its top left given; an entry a type.
 inline Rect sourceMenu(Point at) { return {at.x, at.y, 150.0f, 8.0f + kSourceTypes * 26.0f}; }
@@ -490,17 +914,9 @@ inline Rect sourceMenuButton() {
     return {kAddSourceX, kModPanel.y + 9.0f, 116.0f, 22.0f};
 }
 
-// A random LFO's display makes room at its right for the Smooth and Chaos knobs.
-constexpr float kRandomKnobsW = 100.0f;
-inline Rect sourceDisplay(float card, bool narrow = false) {
+inline Rect sourceDisplay(float card) {
     const Rect p = sourceCard(card);
-    return {p.x + 16.0f, p.y + 98.0f, p.w - 32.0f - (narrow ? kRandomKnobsW : 0.0f), 52.0f};
-}
-
-// 0 is Smooth, 1 Chaos.
-inline Point randomKnob(float card, int knob) {
-    const Rect display = sourceDisplay(card, true);
-    return {display.right() + 25.0f + knob * 50.0f, display.y + 15.0f};
+    return {p.x + 16.0f, p.y + 98.0f, p.w - 32.0f, 52.0f};
 }
 
 // A row of a pill's list: the target's name, between the bypass dot and the depth bar.
@@ -510,7 +926,7 @@ constexpr float kSlotNameW = 96.0f;
 // smaller in a label's or cell's corner; wider from +10 on. Its list: a title, then a row per modulation: its bypass
 // dot, the source's name, its aux (a column only while one of the rows has one), its depth bar with its value and its
 // remove.
-// Both come in three sizes, a setting of the user's (Controller::handleSize()), the smallest first; they stay as far
+// Both come in three sizes, a setting of the user's (EditorSettings::handleSize), the smallest first; they stay as far
 // apart at each.
 struct ModHandleSize {
     float dot, dotHover;                 // a depth handle's radius under a knob, and hovered or dragged
@@ -532,35 +948,44 @@ constexpr float kModListTitleH = 24.0f;
 constexpr float kModListRowStep = 24.0f; // a row is 20 px high
 constexpr int kModListRows = 6;          // shown at once; more scroll
 constexpr float kModListBarW = 8.0f;     // the room its scrollbar takes at its right
-constexpr float kModListAuxW = 96.0f;    // the aux column: its chip and a gap
+constexpr float kModListAuxW = 126.0f;   // the aux column: its chip and a gap
 
 // A row's aux chip, after its source's name, its x at its right end.
 inline Rect modListAuxChip(Rect row) {
     return {row.x + 116.0f, row.y + 1.0f, kModListAuxW - 4.0f, row.h - 2.0f};
 }
+// The width of the aux depth on an aux's chip, before its x (in the MODS view and a pill's list alike).
+constexpr float kAuxDepthW = 34.0f;
+// The aux depth's place on a pill's list row's chip, before its x.
+inline Rect modListAuxDepth(Rect row) {
+    const Rect chip = modListAuxChip(row);
+    return {chip.right() - 20.0f - kAuxDepthW, chip.y, kAuxDepthW, chip.h};
+}
 
 // Under a source's display, at the card's foot, the button that shows its modulations in the MODS view.
-inline Rect sourceModsButton(float card) {
+inline Rect sourceModsButton(float card) { // as wide as its words, about
     const Rect p = sourceCard(card);
-    return {p.x + 16.0f, p.y + 160.0f, p.w - 32.0f, 24.0f};
+    return {p.x + 16.0f, p.y + 160.0f, 110.0f, 24.0f};
 }
 
-// A widened LFO card's column of controls has the shape tools where a normal card's display is (see ShapeTool), in
-// a row, and under them Points | Steps and Snap (see ShapeMode).
+// A widened LFO card's column of controls has the shape's reset and tools (see ShapeTool) in a row where a normal
+// card's display is, level with the plot's foot; Points | Steps and Snap (see ShapeMode) go under the plot, as icons,
+// with the grid's steppers.
 constexpr int kShapeTools = 6;
-inline Rect lfoToolButton(float card, int tool) {
+inline Rect lfoToolSlot(float card, int slot) { // 0 the reset, then the tools
     const Rect d = sourceDisplay(card);
-    const float w = (d.w - (kShapeTools - 1) * 4.0f) / kShapeTools;
-    return {d.x + tool * (w + 4.0f), d.y, w, 22.0f};
+    const float w = (d.w - kShapeTools * 4.0f) / (kShapeTools + 1);
+    return {d.x + slot * (w + 4.0f), lfoCardPlot(card).bottom() - 22.0f, w, 22.0f};
 }
-inline Rect lfoModeButton(float card, int mode) {
-    const Rect d = sourceDisplay(card);
-    return mode < 2 ? Rect{d.x + mode * 75.0f, d.y + 28.0f, 75.0f, 22.0f}
-                    : Rect{d.x + 156.0f, d.y + 28.0f, d.w - 156.0f, 22.0f};
+inline Rect lfoToolButton(float card, int tool) { return lfoToolSlot(card, tool + 1); }
+inline Rect lfoResetButton(float card) { return lfoToolSlot(card, 0); }
+inline Rect lfoModeButton(float card, int mode) { // Points and Steps in one pill, then Snap, from the plot's frame's edge
+    const Rect plot = lfoCardPlot(card);
+    return {plot.x - 8.0f + mode * 26.0f + (mode == 2 ? 6.0f : 0.0f), plot.bottom() + 16.0f, 26.0f, 22.0f};
 }
 
 // A source card's title row, as every card's is (cardClose()): handle and name (the row drags the card), then the fold
-// button, the power switch and the remove cross at the right; of a card `span` places wide.
+// button, any always-shown buttons, the power switch and the remove cross at the right; of a card `span` places wide.
 inline Rect sourceRemove(float card, float span = 1.0f) {
     return cardClose(sourceCard(card, span));
 }
@@ -568,54 +993,75 @@ inline Rect sourceRemove(float card, float span = 1.0f) {
 inline Rect sourcePower(float card, float span = 1.0f) {
     return cardPower(sourceCard(card, span));
 }
-// A Custom LFO's normal card: left of the fold button (which is left of the power switch), the button that widens it.
+// A Custom LFO's normal card: beside its power switch, the button that widens it (its one always-shown button).
 inline Rect lfoWidenButton(float card) {
-    return {cardFold(sourceCard(card)).x - 4.0f - 28.0f, sourceCard(card).y + 7.0f, 28.0f, 22.0f};
+    return cardTool(sourceCard(card), 0);
 }
 
-// An LFO's shape list (a button with the shape's icon and name, and the list it opens under it) over its clock modes
-// (retrigger, free, anchor and one-shot, as icons), side by side as Poly | Mono are, the two rows as wide.
-constexpr int kLfoModes = static_cast<int>(LfoClock::Count);
-inline Rect lfoModeSwitch(float card, int mode) {
-    const Rect p = sourceCard(card);
-    return {p.x + 16.0f + mode * 30.5f, p.y + 72.0f, 30.5f, 16.0f};
-}
+// An LFO's shape list (a button with the shape's icon and name, and the list it opens under it) over its clock modes'
+// list (see lfoClockButton()): retrigger, free, anchor and one-shot, a random one's only the first two. A Curve's
+// Sustain, after them, isn't among an LFO's: a Curve's five are its list where an LFO's shape list is (see
+// detail::isCurveClock()), and its full-size editor's title row has them as buttons.
+constexpr int kLfoModes = static_cast<int>(LfoClock::OneShot) + 1;
+static_assert(static_cast<int>(LfoClock::Sustain) == kLfoModes, "an LFO card's clock modes are those before Sustain");
+constexpr int kCurveModes = static_cast<int>(LfoClock::Count);
+constexpr float kLfoListW = 122.0f; // the shape list's and the clock list's width
 
 inline Rect lfoShapeButton(float card) {
     const Rect p = sourceCard(card);
-    return {p.x + 16.0f, p.y + 42.0f, lfoModeSwitch(card, kLfoModes - 1).right() - p.x - 16.0f, 22.0f};
+    return {p.x + 16.0f, p.y + 42.0f, kLfoListW, 22.0f};
 }
 
 // The shapes an LFO's list offers, in its order: every one but the retired Random and Custom, which the Random and
 // Curve sources took over.
 constexpr LfoShape kLfoShapesOffered[] = {LfoShape::Sine, LfoShape::Triangle, LfoShape::Saw, LfoShape::Square};
 constexpr int kLfoShapeItems = static_cast<int>(std::size(kLfoShapesOffered));
+// The curves a shaper's list offers, in its order: Stack, which came after Custom (they are stored by number), before
+// it.
+constexpr ClipMode kClipModesOffered[] = {ClipMode::Hard,   ClipMode::Soft,     ClipMode::Asymmetric,
+                                          ClipMode::Cubic,  ClipMode::Gentle,   ClipMode::SineFold,
+                                          ClipMode::Fold,   ClipMode::Stack,    ClipMode::Custom};
+static_assert(std::size(kClipModesOffered) == static_cast<size_t>(ClipMode::Count), "the list offers every curve");
 
-// A Random or Curve card's polarity, Unipolar (0) | Bipolar (1), where an LFO's shape list is, each half of it, over
-// its clock modes as an LFO's.
-inline Rect randomPolaritySwitch(float card, int bipolar) {
-    const Rect list = lfoShapeButton(card);
-    return {list.x + bipolar * list.w * 0.5f, list.y, list.w * 0.5f, list.h};
-}
-
-// Right of those two rows, the Rate (0) and Phase (1) knobs with their labels, centered on them, each over a random
-// LFO's Smooth and Chaos; Rate's sync switch, a small square, sits between the shape list and the knob, level with
-// the list.
+// Right of those two rows, the Rate (0) and Phase (1) knobs with their labels.
 inline Point lfoKnob(float card, int knob) {
-    const Rect top = lfoShapeButton(card), bottom = lfoModeSwitch(card, kLfoModes - 1);
-    return {randomKnob(card, knob).x, (top.y + bottom.bottom()) * 0.5f - 9.0f}; // the label takes 18 px under the knob
+    const Rect p = sourceCard(card);
+    return {p.right() - 91.0f + knob * 50.0f, lfoShapeButton(card).y + 14.0f}; // the label takes 18 px under the knob
 }
 
-inline Rect sourceSync(float card) {
-    const Point rate = lfoKnob(card, 0);
-    const float x = (lfoModeSwitch(card, kLfoModes - 1).right() + rate.x - 15.0f) * 0.5f;
-    return {x - 10.0f, lfoShapeButton(card).center().y - 10.0f, 20.0f, 20.0f};
+// An LFO's clock modes, a list under the shape's, as wide; a Curve's and a Random source's are their list where the
+// shape's is (see detail::isCurveClock()).
+inline Rect lfoClockButton(float card) {
+    const Rect list = lfoShapeButton(card);
+    return {list.x, list.bottom() + 6.0f, list.w, list.h};
 }
 
-// Under it, level with the clock modes, the Unipolar switch.
+// An LFO's Unipolar switch, a small square between its shape list and the Rate knob, level with the list, and its sync
+// switch under it, level with the clock list.
 inline Rect lfoUnipolarSwitch(float card) {
-    const Rect sync = sourceSync(card);
-    return {sync.x, lfoModeSwitch(card, 0).y, sync.w, lfoModeSwitch(card, 0).h};
+    const Rect list = lfoShapeButton(card);
+    const float x = (list.right() + lfoKnob(card, 0).x - 15.0f) * 0.5f;
+    return {x - 10.0f, list.center().y - 10.0f, 20.0f, 20.0f};
+}
+inline Rect lfoSyncButton(float card) {
+    const Rect unipolar = lfoUnipolarSwitch(card);
+    return {unipolar.x, lfoClockButton(card).center().y - unipolar.h * 0.5f, unipolar.w, unipolar.h};
+}
+
+// A Curve card, and a Random card laid out as one: under its clock list, at its right end before the Rate knob, its
+// Unipolar and sync switches; right of the list its Rate (or Length), Phase and Slew knobs (0 to 2), a Random's Rate,
+// Smooth and Chaos, alike and side by side, their labels under them.
+inline Rect curveSyncButton(float card) {
+    const Rect clocks = lfoClockButton(card);
+    return {clocks.right() - 20.0f, clocks.center().y - 10.0f, 20.0f, 20.0f};
+}
+inline Rect curveUnipolarSwitch(float card) {
+    const Rect sync = curveSyncButton(card);
+    return {sync.x - 6.0f - sync.w, sync.y, sync.w, sync.h};
+}
+inline Point curveKnob(float card, int knob) {
+    const Rect p = sourceCard(card);
+    return {p.x + 163.0f + knob * 40.0f, lfoKnob(card, 0).y};
 }
 
 // ADD EFFECT at the top left, and the list it opens under it: one row per type,
@@ -627,7 +1073,7 @@ inline Rect fxMenuButton() {
 // The effects the list offers, in its order: every type but None and the retired three-band compressor, whose place
 // the three-band dynamics takes. They go by kind in six groups (kFxMenuGroups), each under its name.
 constexpr FxType kFxOffered[] = {
-    FxType::Shaper,     FxType::Amp,                             // drive
+    FxType::Shaper,     FxType::Amp,       FxType::LoFi,         // drive
     FxType::Eq,         FxType::ParamEq,   FxType::Filter,       // EQ and filter
     FxType::Compressor, FxType::MultiDyn,                        // dynamics
     FxType::Delay,      FxType::Reverb,                          // space
@@ -644,7 +1090,7 @@ constexpr int fxOfferedPlace(FxType type) {
 }
 // How many effects each group holds, in the list's order. The first kFxMenuLeftGroups go down its left column, the
 // others down its right one.
-constexpr int kFxMenuGroups[] = {2, 3, 2, 2, 4, 3};
+constexpr int kFxMenuGroups[] = {3, 3, 2, 2, 4, 3};
 constexpr int kFxMenuGroupCount = static_cast<int>(std::size(kFxMenuGroups));
 constexpr int kFxMenuLeftGroups = 3;
 constexpr int fxMenuGroupsTotal() {
@@ -716,20 +1162,52 @@ inline Rect fxMenuNodeItem(Point at, int bands = 2) {
     return {head.x, head.bottom() + (bands == 3 ? kFxMenuPitch : 0.0f), head.w, kFxMenuPitch - 2.0f};
 }
 
-// A shaper card's curve picker: a button with the curve's name across the card, and the list it opens under it;
-// under its display LINK, which ties the Output knob to the drive, centered on the card; for a Custom curve SYM
-// left of it, the two centered together. The reverb's row: its algorithm's button.
-inline Rect clipModeButton(Rect card) {
-    return {card.x + 14.0f, card.y + 44.0f, card.w - 28.0f, 22.0f};
+// A shaper card's curve picker: a button with the curve's name across the card, and the list it opens under it (for a
+// Custom curve, the curve's edit button at its right, a pencil opening its big editor); under its display LINK, which
+// ties the Output knob to the drive, centered on the card; for a Custom curve SYM left of it, and for the Stack curve
+// its Stack stepper right of it, the two centered together.
+// The reverb's row: its algorithm's button.
+inline Rect clipModeButton(Rect card, bool custom = false) {
+    return {card.x + 14.0f, card.y + 44.0f, card.w - 28.0f - (custom ? kClipEditW + 6.0f : 0.0f), 22.0f};
+}
+inline Rect clipEditButton(Rect card) {
+    return {card.right() - 14.0f - kClipEditW, card.y + 44.0f, kClipEditW, 22.0f};
 }
 inline Rect clipSymButton(Rect card) {
-    return {card.center().x - 47.0f, card.y + 194.0f, 44.0f, 20.0f};
+    return {card.center().x - 47.0f, card.y + 199.0f, 44.0f, 20.0f};
 }
-inline Rect clipLinkButton(Rect card, bool custom) {
-    return {card.center().x + (custom ? 3.0f : -22.0f), card.y + 194.0f, 44.0f, 20.0f};
+inline Rect clipLinkButton(Rect card, bool custom, bool stacked = false) {
+    return {card.center().x + (custom ? 3.0f : stacked ? -53.0f : -22.0f), card.y + 199.0f, 44.0f, 20.0f};
 }
+// The Stack stepper's place: a knob this size, whose field (see View::widgets()) comes out level with LINK and as high
+// (its foot 5.5 px above the knob's), 56 px wide, 6 px clear of LINK's right edge, without a label.
+constexpr float kClipStackKnob = 30.0f;
+inline Point clipStackCenter(Rect card) {
+    return {card.center().x + 25.0f, card.y + 199.0f + 20.0f + 5.5f - 0.5f * kClipStackKnob};
+}
+// The reverb's three rows of knobs, down its card from its top.
+constexpr float kReverbKnobsY[] = {158.0f, 212.0f, 266.0f};
+// A card's two rows of knobs under its display (the delay's, compressor's, phaser's and on), and the shaper's one row
+// under its LINK: down the card from its top, the lower row where it always was, the others moved down toward it as
+// far as the smaller knobs of a row of four let them, the display taking the room.
+constexpr float kFxKnobsY1 = 211.0f, kFxKnobsY2 = 266.0f, kShaperKnobsY = 245.0f;
+// The flanger's and frequency shifter's lower row, Feedback and Mix with TZF or nothing between: this share of the card
+// in from either side, further in than a row of three's ends, so Feedback's label stays clear of the card's edge.
+constexpr float kFxPairX = 0.21f;
 inline Rect reverbTypeButton(Rect card) {
     return {card.x + 14.0f, card.y + 44.0f, card.w - 28.0f, 22.0f};
+}
+// The filter effect's type, in the same place: a list, as a voice filter's is.
+inline Rect filterTypeListButton(Rect card) {
+    return {card.x + 14.0f, card.y + 44.0f, card.w - 28.0f, 22.0f};
+}
+
+// A list button's arrows, which step its choice along the list (see View::stepList()): `dir` -1 the one before, at its
+// left end, and 1 the one after, at its right end, where other lists' chevron is. Its name goes between them.
+constexpr float kListStepW = 18.0f;
+inline Rect listStepButton(Rect button, int dir) {
+    return {dir > 0 ? button.right() - 1.0f - kListStepW : button.x + 1.0f, button.y + 1.0f, kListStepW,
+            button.h - 2.0f};
 }
 
 inline Rect listMenu(Rect button, int count) {
@@ -770,9 +1248,10 @@ inline Rect fxCard(float position, float span = 1.0f) {
             kFxPanel.bottom() - 20.0f - kFxTop};
 }
 
-// The effect's icon, at the left of its card's title row, folded or not.
+// The effect's icon, at the left of its card's title row, folded or not: centered with the title (kCardTitleY) and the
+// buttons, as a source card's handle is.
 inline Rect fxIconRect(Rect card) {
-    return {card.x + kFxIconX, card.y + 10.0f, kFxIconW, 14.0f};
+    return {card.x + kFxIconX, card.y + 11.0f, kFxIconW, 14.0f};
 }
 
 // Displays sit under a card's buttons, if it has any, and above its knobs: one
@@ -789,15 +1268,18 @@ inline Rect fxDisplayIn(Rect card, FxType type) {
     const bool twoRows = type == FxType::Delay || type == FxType::ParamEq || type == FxType::Compressor ||
                          type == FxType::Reverb || type == FxType::Phaser || type == FxType::Flanger ||
                          type == FxType::Chorus || type == FxType::Filter || type == FxType::FreqShifter ||
-                         type == FxType::Utility;
+                         type == FxType::Utility || type == FxType::Disperser;
     // The filter's slope switch, the delay's SYNC, LINK and PING-PONG, the phaser's and flanger's SYNC, STEREO and
     // polarity and the chorus's voices go under their displays.
     const bool switchesUnder = type == FxType::Phaser || type == FxType::Flanger || type == FxType::Chorus ||
                                type == FxType::Filter || type == FxType::Delay;
-    // The shaper's LINK goes between its display and its knobs.
-    const float bottom = switchesUnder               ? 158.0f
-                         : twoRows                   ? 180.0f
-                         : type == FxType::Shaper    ? 190.0f
+    // The shaper's LINK goes between its display and its knobs; the reverb's three rows of knobs (kReverbKnobsY)
+    // take more of it.
+    const float bottom = type == FxType::Reverb      ? 130.0f
+                         : switchesUnder             ? 163.0f
+                         : type == FxType::ParamEq   ? 180.0f // its chips under it (kPeqChipY)
+                         : twoRows                   ? 185.0f
+                         : type == FxType::Shaper    ? 195.0f
                                                      : 198.0f;
     return {card.x + 14.0f, card.y + top, card.w - 28.0f, bottom - top};
 }
@@ -854,7 +1336,7 @@ inline Rect ampCabDisplay(Rect card) {
     return {right.x, card.y + 72.0f, right.w, 76.0f};
 }
 inline Rect ampStereoButton(Rect card) {
-    return {ampLeft(card).x, card.y + 154.0f, 64.0f, 18.0f};
+    return {ampLeft(card).center().x - 22.0f, card.y + 154.0f, 44.0f, 18.0f}; // centered under the amp's display
 }
 inline Rect ampMicChoice(Rect card, int mic) {
     const Rect right = ampRight(card);
@@ -1052,15 +1534,15 @@ constexpr float kKeyboardH = 192.0f;
 constexpr float kKeyboardBarH = 80.0f;
 constexpr Rect kKeys{130.0f, 76.0f, 1046.0f, 98.0f}; // relative to the strip's top
 constexpr float kStripRow = 29.0f;                   // the middle of the row above the keys, below the strip's top
-inline float keyboardTop(bool sourcesCollapsed) {
-    return modPanel(sourcesCollapsed).bottom() + 16.0f;
+inline float keyboardTop() {
+    return kModPanel.bottom() + 16.0f;
 }
 inline Rect keyboardPanel(float top, bool collapsed) {
     return {16.0f, top, 1168.0f, collapsed ? kKeyboardBarH : kKeyboardH};
 }
 // The chevron and the title, as far from the strip's top as the modulation panel's from its.
 inline Rect keysToggle(float top) {
-    const Rect sources = sourcesToggle();
+    const Rect sources = modTitle();
     return {sources.x, top + sources.y - kModPanel.y, sources.w, sources.h};
 }
 // The macros in a row above the keys, close together from the keys' left end: a knob each, its name under it
@@ -1082,10 +1564,6 @@ inline Rect velocityDisplay(float keyboardTop) {
 }
 inline Rect velocityHandle(float keyboardTop) {
     return {1082.0f, keyboardTop + kStripRow - 10.0f, 20.0f, 20.0f};
-}
-// The display of the note source or velocity, and its handle.
-inline Rect stripDisplay(float keyboardTop, bool velocity) {
-    return velocity ? velocityDisplay(keyboardTop) : noteDisplay(keyboardTop);
 }
 inline Rect bendWheel(float top) {
     return {34.0f, top + kKeys.y, 26.0f, 90.0f};
@@ -1110,24 +1588,75 @@ constexpr float kWhiteW = kKeys.w / kWhiteKeys;
 constexpr float kBlackW = kWhiteW * 0.6f;
 constexpr float kBlackH = kKeys.h * 0.6f;
 constexpr int kBaseNote = 24; // C1, where the keyboard starts before any octave shift
-// Init, Load, Save, Save As and the settings cog: icons at the right end of the title bar.
+// Init, Save and the overflow menu's button: icons at the right end of the title bar.
+constexpr int kToolbarInit = 0, kToolbarSave = 1, kToolbarMore = 2, kToolbarButtons = 3;
 inline Rect toolbarButton(int i) {
     constexpr float kW = 28.0f, kGap = 6.0f;
-    return {kFxPanel.right() - (5 - i) * (kW + kGap) + kGap, kTitleRowY, kW, kTopRowH};
+    return {kFxPanel.right() - (kToolbarButtons - i) * (kW + kGap) + kGap, kTitleRowY, kW, kTopRowH};
+}
+// The overflow menu, under its button, its right edge on the button's: Init, Load, Save and Save As (by
+// View::PresetAction) and Import sysex (kMoreImport); after a line, the patch's own tuning: a scale or tuning file
+// loaded into it (kMoreLoadTuning), then a keyboard mapping loaded over it (kMoreLoadMapping), each row, while the patch
+// has one (`scale`, `mapping`), with a button at its right end that takes it out (kMoreResetTuning, kMoreResetMapping)
+// and a line under it naming its file; and after another line, the user manual (kMoreManual) and Settings
+// (kMoreSettings).
+constexpr int kMoreImport = 4, kMoreLoadTuning = 5, kMoreResetTuning = 6, kMoreLoadMapping = 7, kMoreResetMapping = 8,
+              kMoreManual = 9, kMoreSettings = 10, kMoreItems = 11;
+constexpr int kMoreRows = 9;
+constexpr float kMoreRowH = 26.0f, kMoreLineH = 9.0f;
+constexpr float kMoreNameH = 18.0f; // the line naming a loaded file
+constexpr bool isMoreReset(int item) { return item == kMoreResetTuning || item == kMoreResetMapping; }
+// The row an entry is on: a reset on its load's.
+constexpr int moreMenuRow(int item) {
+    return item <= kMoreResetTuning    ? std::min(item, kMoreLoadTuning)
+           : item <= kMoreResetMapping ? kMoreLoadTuning + 1
+                                       : item - 2;
+}
+inline Rect moreMenu(bool scale = false, bool mapping = false) {
+    const Rect button = toolbarButton(kToolbarMore);
+    constexpr float kW = 240.0f;
+    const float names = ((scale ? 1.0f : 0.0f) + (mapping ? 1.0f : 0.0f)) * kMoreNameH;
+    return {button.right() - kW, button.bottom() + 4.0f, kW,
+            8.0f + kMoreRows * kMoreRowH + 2.0f * kMoreLineH + names};
+}
+// An entry's row, or a reset's button: square, at its row's right end.
+inline Rect moreMenuItem(int item, bool scale = false, bool mapping = false) {
+    const Rect menu = moreMenu(scale, mapping);
+    const float lines = (item >= kMoreLoadTuning ? kMoreLineH : 0.0f) + (item >= kMoreManual ? kMoreLineH : 0.0f);
+    const float names = (item >= kMoreLoadMapping && scale ? kMoreNameH : 0.0f) +
+                        (item >= kMoreManual && mapping ? kMoreNameH : 0.0f);
+    const Rect row{menu.x + 4.0f, menu.y + 4.0f + moreMenuRow(item) * kMoreRowH + lines + names, menu.w - 8.0f,
+                   kMoreRowH - 2.0f};
+    return isMoreReset(item) ? Rect{row.right() - row.h - 2.0f, row.y + 1.0f, row.h - 2.0f, row.h - 2.0f} : row;
+}
+// The line under a load's row naming the file loaded: the scale's, or (`ofMapping`) the keyboard mapping's, indented
+// past the row's name.
+inline Rect moreMenuName(bool ofMapping, bool scale, bool mapping) {
+    const Rect row = moreMenuItem(ofMapping ? kMoreLoadMapping : kMoreLoadTuning, scale, mapping);
+    return {row.x + 46.0f, row.bottom() - 2.0f, row.w - 56.0f, kMoreNameH - 2.0f};
 }
 // Undo and redo, a little apart to their left.
 inline Rect undoButton(int redo) {
     const Rect init = toolbarButton(0);
     return {init.x - 14.0f - (2 - redo) * 34.0f, init.y, 28.0f, init.h};
 }
-// The preset bar, in the middle of the title bar: back, the preset's name, forward.
-constexpr Rect kPresetName{430.0f, kTitleRowY, 340.0f, kTopRowH};
+// The preset bar, in the middle of the title bar, as tall as the row's buttons: back, the preset's category, name and
+// author on one line, forward.
+constexpr Rect kPresetName{410.0f, kTitleRowY, 380.0f, kTopRowH};
 inline Rect presetStep(int direction) {
     return {direction < 0 ? kPresetName.x - 30.0f : kPresetName.right() + 4.0f, kPresetName.y, 26.0f, kPresetName.h};
 }
-// The tempo, for a host that lets the editor set it (see Controller::hasTempo()): a field midway between the name and
-// the preset bar's back arrow, a metronome at its left.
-constexpr Rect kTempoBox{215.0f, kTitleRowY, 96.0f, kTopRowH};
+// The tempo: a field midway between the name and the preset bar's back arrow, and at its left the H that has the synth
+// follow the host's tempo.
+constexpr Rect kTempoSync{215.0f, kTitleRowY, 24.0f, kTopRowH};
+constexpr Rect kTempoBox{kTempoSync.x + kTempoSync.w + 4.0f, kTitleRowY, 76.0f, kTopRowH};
+// At the tempo's right, while the sequencer is on: the SEQ card's Play button again, its icon alone, whatever view
+// shows.
+constexpr Rect kTitleSeqPreview{kTempoBox.x + kTempoBox.w + 4.0f, kTitleRowY, 26.0f, kTopRowH};
+static_assert(kTitleSeqPreview.x + kTitleSeqPreview.w + 4.0f <= kPresetName.x - 30.0f); // clear of the back arrow
+// Left of the H, while an MTS-ESP master or the patch's own tuning tunes the synth: a tuning fork, as large as the H,
+// its tooltip naming the tuning.
+constexpr Rect kTuningMark{kTempoSync.x - 28.0f, kTitleRowY, 24.0f, kTopRowH};
 // The octave shift: two small buttons under the keys' right end, the keys' range between them.
 inline Rect octaveButton(int dir, float top) {
     return {dir < 0 ? 1094.0f : 1162.0f, top + kKeys.y + kKeys.h + 2.0f, 14.0f, 12.0f};
@@ -1139,18 +1668,31 @@ constexpr int kBlackAfter[12] = {-1, 0, -1, 1, -1, -1, 3, -1, 4, -1, 5, -1};
 constexpr bool isBlackKey(int key) {
     return kBlackAfter[key % 12] >= 0;
 }
+// How far a key's light moves each poll as it eases up to lit and back down, the keyboard strip's and the SEQ view's
+// roll's: about 35 ms up and 80 ms down at 60 polls a second.
+constexpr float kKeyLightRise = 0.5f, kKeyLightFall = 0.22f;
 
 // Position in the grid: rows are nodes, columns nodes and then the output.
 inline Rect gridCell(int row, int col) {
-    return {kGridOrigin.x + col * kCellStep, kGridOrigin.y + row * kCellStep, kCell, kCell};
+    return {kGridOrigin.x + col * kCellStepX, kGridOrigin.y + row * kCellStepY, kCellW, kCellH};
 }
 
 inline Rect knobRect(Point center, float diameter) {
     return {center.x - diameter * 0.5f, center.y - diameter * 0.5f, diameter, diameter + 18.0f};
 }
 
-inline Rect chip(Point center, float width = 38.0f) {
-    return {center.x - width * 0.5f, center.y - 9.0f, width, 18.0f};
+// A depth label in the routing graph, a chip centered on its wire: kWireLabelH tall, as wide as a wire's (a line to
+// OUT's a little wider, a loop's wider still, for its "fb"), its depth in kTextBody. A mode other than Phase widens it
+// by kLabelGlyphW. Open into a pill, its mode's part goes on its left and its x on its right. Its depth handles go
+// under it in a knob's size, as far apart as under a knob (see View::widgets()).
+constexpr float kWireLabelH = 19.0f;
+constexpr float kWireLabelW = 46.0f, kOutLabelW = 48.0f, kLoopLabelW = 54.0f;
+constexpr float kLabelGlyphW = 20.0f;
+constexpr float kLabelModeW = 32.0f, kLabelRemoveW = 22.0f;
+// A loop's label beside it on its right, its left edge 10 px right of the loop's center.
+constexpr float kLoopLabelX = 10.0f + 0.5f * kLoopLabelW;
+inline Rect chip(Point center, float width = kWireLabelW) {
+    return {center.x - width * 0.5f, center.y - 0.5f * kWireLabelH, width, kWireLabelH};
 }
 
 inline Point normalize(Point v) {
@@ -1190,19 +1732,32 @@ inline double partialBarFromLevel(double level) {
     return level <= 0.0 ? 0.0 : std::clamp(1.0 - 20.0 * std::log10(level) / kPartialFloorDb, 0.0, 1.0);
 }
 
-// The settings dialog, centered over the editor: OVERSAMPLING, then MPE (kSettingsMpeY down), then LOOK
-// (kSettingsLookY down), each with its heading, its buttons and its lines under them.
+// The settings dialog, centered over the editor: its title, then its tabs, VISUAL and ENGINE, on a line across it
+// (kSettingsBodyY down), and under them what the tab shown holds: VISUAL's THEME heading and themes, then its sliders
+// and buttons (from kSettingsLookY), ENGINE's OVERSAMPLING, then MPE (kSettingsMpeY down) and TUNING (kSettingsTuningY
+// down), and on both the version and the license at the bottom. One height for both tabs, ENGINE's, the taller.
 constexpr float kSettingsW = 380.0f;
-constexpr float kSettingsH = 594.0f;
-constexpr float kSettingsMpeY = 184.0f;  // the divider above MPE
-constexpr float kSettingsLookY = 312.0f; // and above LOOK
+constexpr float kSettingsH = 480.0f;
+constexpr float kSettingsBodyY = 81.0f;                    // the line under the tabs
+constexpr float kSettingsMpeY = kSettingsBodyY + 134.0f;   // the divider above MPE
+constexpr float kSettingsTuningY = kSettingsMpeY + 110.0f; // above TUNING
+constexpr float kSettingsLookY = kSettingsBodyY + 2.0f;    // VISUAL's rows are placed from here
+constexpr float kSettingsFootY = kSettingsH - 44.0f;       // the line above the version and the license
+static_assert(kSettingsTuningY + 100.0f + 8.0f <= kSettingsFootY); // TUNING's lines clear of the foot
+constexpr int kSettingsVisualTab = 0;                      // the tabs, left to right; the dialog opens on the first
+constexpr int kSettingsEngineTab = 1;
+constexpr int kSettingsTabCount = 2;
 constexpr int kOversamplingFactors[] = {1, 2, 4, 8};
 constexpr int kMpeBendRanges[] = {12, 24, 48, 96}; // semitones
 inline Rect settingsPanel(float viewHeight) {
     return {(View::kWidth - kSettingsW) * 0.5f, std::round((viewHeight - kSettingsH) * 0.5f), kSettingsW, kSettingsH};
 }
+// The tabs, VISUAL and ENGINE (kSettingsVisualTab, kSettingsEngineTab), along the line under the title, their names starting where the headings do.
+inline Rect settingsTab(Rect panel, int tab) {
+    return {panel.x + 14.0f + tab * 76.0f, panel.y + 51.0f, 72.0f, kSettingsBodyY - 51.0f};
+}
 inline Rect settingsOption(Rect panel, int i) {
-    return {panel.x + 24.0f + i * 64.0f, panel.y + 82.0f, 58.0f, 28.0f};
+    return {panel.x + 24.0f + i * 64.0f, panel.y + kSettingsBodyY + 32.0f, 58.0f, 28.0f};
 }
 // MPE's Off (0) and On (1), then BEND and its ranges on the same row.
 inline Rect settingsMpe(Rect panel, int on) {
@@ -1214,29 +1769,72 @@ inline Rect settingsMpeBendLabel(Rect panel) {
 inline Rect settingsMpeRange(Rect panel, int i) {
     return {panel.x + 190.0f + i * 42.0f, panel.y + kSettingsMpeY + 30.0f, 38.0f, 28.0f};
 }
+// TUNING's MTS-ESP Off (0) and On (1), then RETUNE and its Note On (0) and Continuous (1) on the same row.
+inline Rect settingsMts(Rect panel, int on) {
+    return {panel.x + 24.0f + on * 56.0f, panel.y + kSettingsTuningY + 30.0f, 52.0f, 28.0f};
+}
+inline Rect settingsMtsRetuneLabel(Rect panel) {
+    return {panel.x + 146.0f, panel.y + kSettingsTuningY + 30.0f, 56.0f, 28.0f};
+}
+inline Rect settingsMtsRetune(Rect panel, int continuous) {
+    return {panel.x + 202.0f + continuous * 78.0f, panel.y + kSettingsTuningY + 30.0f, 74.0f, 28.0f};
+}
 inline Rect settingsTheme(Rect panel, int i) {
     const float w = (panel.w - 48.0f + 6.0f) / kThemeCount;
     return {panel.x + 24.0f + i * w, panel.y + kSettingsLookY + 30.0f, w - 6.0f, 30.0f};
 }
+// The sliders' and HANDLES' names, before them: wide enough for HANDLES in any of the fonts the editor draws in.
+constexpr float kSettingsLabelW = 64.0f;
+constexpr float kSettingsTrackX = 24.0f + kSettingsLabelW; // from the panel's left
+constexpr float kSettingsTrackW = 276.0f - kSettingsTrackX; // ending where they always have
 // Under the themes, the hue slider's track, with room above and below to grab it: the theme's main color. HUE before
 // it, its hue after.
 inline Rect settingsHue(Rect panel) {
-    return {panel.x + 76.0f, panel.y + kSettingsLookY + 72.0f, 200.0f, 26.0f};
+    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 72.0f, kSettingsTrackW, 26.0f};
 }
 // The glow slider, like it; GLOW before it, its amount after.
 inline Rect settingsGlow(Rect panel) {
-    return {panel.x + 76.0f, panel.y + kSettingsLookY + 104.0f, 200.0f, 26.0f};
+    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 104.0f, kSettingsTrackW, 26.0f};
 }
 // Under it, the LINES slider, like it: how strongly a source's dashed lines are drawn.
 inline Rect settingsLinks(Rect panel) {
-    return {panel.x + 76.0f, panel.y + kSettingsLookY + 136.0f, 200.0f, 26.0f};
+    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 136.0f, kSettingsTrackW, 26.0f};
+}
+// Under it, the GRID slider, like it: how strongly the SEQ view's roll draws its grid.
+inline Rect settingsGrid(Rect panel) {
+    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 168.0f, kSettingsTrackW, 26.0f};
 }
 // Under that, HANDLES and the depth handles' sizes: small, medium and large.
 inline Rect settingsHandles(Rect panel, int size) {
-    return {panel.x + 76.0f + size * 68.0f, panel.y + kSettingsLookY + 170.0f, 64.0f, 28.0f};
+    constexpr float kStep = (kSettingsTrackW + 4.0f) / 3.0f;
+    return {panel.x + kSettingsTrackX + size * kStep, panel.y + kSettingsLookY + 202.0f, kStep - 4.0f, 28.0f};
 }
+// Under them, CARDS and its Plain (0) and Tinted (1), as wide as two of the handles' sizes.
+inline Rect settingsCards(Rect panel, int tinted) {
+    constexpr float kStep = (kSettingsTrackW + 4.0f) / 3.0f;
+    return {panel.x + kSettingsTrackX + tinted * kStep, panel.y + kSettingsLookY + 236.0f, kStep - 4.0f, 28.0f};
+}
+// Under them, ZOOM and its stepper's field, as wide as CARDS' two buttons, with its - and + (`side` -1 and 1) at its
+// ends (`side` 0 the field).
+constexpr float kSettingsZoomZone = 22.0f; // each end's button
+inline Rect settingsZoom(Rect panel, int side = 0) {
+    constexpr float kStep = (kSettingsTrackW + 4.0f) / 3.0f;
+    const Rect field{panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 270.0f, 2.0f * kStep - 4.0f, 28.0f};
+    if (side < 0)
+        return {field.x, field.y, kSettingsZoomZone, field.h};
+    if (side > 0)
+        return {field.right() - kSettingsZoomZone, field.y, kSettingsZoomZone, field.h};
+    return field;
+}
+// Under ZOOM, the line saying the tab's settings are the user's.
+constexpr float kSettingsLookSavedY = 312.0f; // from kSettingsLookY
+static_assert(kSettingsLookY + kSettingsLookSavedY + 16.0f + 8.0f <= kSettingsFootY);
 inline Rect settingsClose(Rect panel) {
     return {panel.right() - 38.0f, panel.y + 14.0f, 24.0f, 24.0f};
+}
+// Before it, the button that opens the user manual.
+inline Rect settingsManual(Rect panel) {
+    return {panel.right() - 70.0f, panel.y + 14.0f, 24.0f, 24.0f};
 }
 
 // The dialog asking before Init or Load replaces a changed patch, or Save overwrites its preset, centered like the settings; a line shorter when
@@ -1267,30 +1865,17 @@ inline Rect confirmBandButton(Rect panel, int choice) {
     return {panel.x + 24.0f + (choice == 3 ? w + 8.0f : 0.0f), panel.y + 74.0f, w, 28.0f};
 }
 
-// The preset browser, centered over the editor: a title row, the list, and the folder at the foot.
-constexpr float kBrowserW = 440.0f;
-constexpr float kBrowserRowH = 24.0f;
-inline Rect browserPanel(float viewHeight) {
-    const float h = std::min(560.0f, viewHeight - 120.0f);
-    return {(View::kWidth - kBrowserW) * 0.5f, std::round((viewHeight - h) * 0.5f), kBrowserW, h};
+// On screen, at least in part, for a card `span` places wide, of a row that shows `shown` at a time.
+inline bool onScreen(float place, int shown, float span = 1.0f) {
+    return place > -span && place < static_cast<float>(shown);
 }
-inline Rect browserList(Rect panel) {
-    return {panel.x + 12.0f, panel.y + 58.0f, panel.w - 24.0f, panel.h - 58.0f - 54.0f};
+
+// The top left of a list as wide and high as `menu` that opens at the mouse, moved back inside the editor (as high as
+// `height`) where it would reach past an edge.
+inline Point menuAt(Point mouse, Rect menu, float height) {
+    constexpr float kMargin = 4.0f;
+    return {std::clamp(mouse.x, kMargin, std::max(View::kWidth - kMargin - menu.w, kMargin)),
+            std::clamp(mouse.y, kMargin, std::max(height - kMargin - menu.h, kMargin))};
 }
-inline int browserVisibleRows(Rect panel) {
-    return static_cast<int>(browserList(panel).h / kBrowserRowH);
-}
-inline Rect browserClose(Rect panel) {
-    return {panel.right() - 38.0f, panel.y + 14.0f, 24.0f, 24.0f};
-}
-inline Rect browserFolder(Rect panel) {
-    return {panel.right() - 24.0f - 110.0f, panel.bottom() - 40.0f, 110.0f, 26.0f};
-}
-// The search field, in the title row left of the close button, and the x at its right end that empties it.
-inline Rect browserSearch(Rect panel) {
-    return {panel.right() - 46.0f - 180.0f, panel.y + 14.0f, 180.0f, 24.0f};
-}
-inline Rect browserClear(Rect panel) { return fieldClear(browserSearch(panel)); }
-inline Rect browserTyped(Rect panel) { return fieldTyped(browserSearch(panel)); }
 
 } // namespace fmvibe::gui::detail

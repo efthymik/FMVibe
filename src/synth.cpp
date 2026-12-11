@@ -1,7 +1,9 @@
 #include "synth.h"
+#include "unison.h"
 #include "warp.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -11,6 +13,15 @@
 #include <tuple>
 #include <type_traits>
 
+// What only some patches use stays out of renderBlock()'s code, which MSVC builds worse the more goes into it.
+#ifndef FMVIBE_NOINLINE // filter.h defines it too
+#ifdef _MSC_VER
+#define FMVIBE_NOINLINE __declspec(noinline)
+#else
+#define FMVIBE_NOINLINE __attribute__((noinline))
+#endif
+#endif
+
 namespace fmvibe {
 
 namespace {
@@ -19,7 +30,33 @@ namespace {
 bool memberChannel(int channel) { return channel >= 1 && channel < 16; }
 
 constexpr uint32_t kControlBlock = 32;        // samples between modulation updates
+// How many host samples apart a voice filter's settings are worked out again while its inputs ramp (see renderBlock()
+// and kFilterInputSmooth).
+constexpr uint32_t kFilterSubStep = 8;
+// An operator's envelope's fields, in envRates()'s order: its times, sustain and curves.
+constexpr std::array<OpParam, 8> kOpEnvFields{OpParam::Attack,  OpParam::Hold,        OpParam::Decay,
+                                              OpParam::Sustain, OpParam::Release,     OpParam::AttackCurve,
+                                              OpParam::DecayCurve, OpParam::ReleaseCurve};
+std::array<double, 8> opEnvFields(const double *p, int op) {
+    std::array<double, 8> fields;
+    for (size_t k = 0; k < fields.size(); ++k)
+        fields[k] = p[paramIndex(op, kOpEnvFields[k])];
+    return fields;
+}
+EnvRates envRatesOf(const std::array<double, 8> &t, double rate) {
+    return envRates(t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], rate);
+}
+constexpr double kPhaseModCycles = 64.0;      // how many cycles modulation takes an operator's Phase either way
 constexpr double kWarpSlew = 250.0;           // how fast an operator's warp amount moves at most, a second
+// Filter FM: the octaves a modulation at full swing and depth takes a cutoff, as far as the knob goes, and the seconds
+// a filter effect's cutoff takes to get over the jump as the voice it follows changes.
+const double kCutoffOctaves = std::log2(kMaxCutoff / kMinCutoff);
+constexpr double kFxFmJump = 0.005;
+// Whether a filter of this type follows filter FM: the Formant type's cutoff stays with the control blocks.
+bool followsCutoffFm(double type) {
+    return std::clamp(static_cast<int>(roundFast(type)), 0, static_cast<int>(FilterType::Count) - 1) !=
+           static_cast<int>(FilterType::Formant);
+}
 constexpr double kMaxIndex = 8.0;             // radians of phase modulation at a 100 % matrix amount
 constexpr double kMaxFeedback = std::numbers::pi;
 // The other ways a route can act on an operator (see RouteMode), at a 100 % amount and FM Amount: Linear FM swings
@@ -99,7 +136,7 @@ double nextRandom(uint32_t &state) {
 }
 
 int stepped(double value, int max) {
-    return std::clamp(static_cast<int>(std::lround(value)), 0, max);
+    return std::clamp(static_cast<int>(roundFast(value)), 0, max);
 }
 
 // Cycles per second of the LFO in place `source`, reading its params through `get`: 0 at its lowest Rate.
@@ -120,6 +157,69 @@ double lfoOutput(const Get &get, const ParamValues &params, int source, const Lf
            : shape == LfoShape::Random && !lfoHeld(get, source)
                ? randomGlide(lfo.from, lfo.held, lfo.phase, get(paramIndex(source, SourceParam::RandomSmooth)))
                : lfoValue(shape, lfo.phase, lfo.held);
+}
+
+// How long a Curve in Sustain whose loop ends at the curve's end takes, let go, to glide from the level it was at to
+// where the curve ends, rather than jumping there.
+constexpr double kCurveGlide = 0.005; // seconds
+
+// A Curve in Sustain whose key has gone up leaves its loop at once, wherever it is (before the loop or in it): it goes
+// on from the loop's end, what it put out carried along on top of the curve as an offset that fades out by the next
+// point after the loop (or over kCurveGlide where the loop ends at the curve's end), so it plays on from the level it
+// was at and lands on that point. One past its loop's end already (a note started it there) plays on as it is. Its
+// points are read from `params`, as lfoOutput() reads them.
+template <class Lfo, class Release>
+FMVIBE_NOINLINE void leaveLoop(const ParamValues &params, int source, Lfo &lfo, Release &release, LfoLoop loop) {
+    lfo.left = true;
+    release = {};
+    if (lfo.phase >= loop.end)
+        return;
+    auto get = [&params](int i) { return params[i]; };
+    const double level = shapeValue(get, source, lfo.phase);
+    lfo.phase = loop.end;
+    release.offset = level - shapeValue(get, source, loop.end);
+    release.fadeFrom = loop.end;
+    // It fades out by the next point after the loop's end, the end of the segment the curve goes on along: the point
+    // after it, where the loop ends between two; where it ends on a point, the one after that (the curve's end, back
+    // at its first point, after the last), and at once, over kCurveGlide, where that one sits there too (the curve
+    // jumping straight up or down as the loop ends), or the loop ends at the curve's end.
+    const int count = shapePointCount(params[shapeCountIndex(source)]);
+    auto x = [&](int point) { return point == 0 ? 0.0 : params[shapePointIndex(source, point, PointField::X)]; };
+    release.fadeTo = 1.0;
+    for (int point = 0; point < count; ++point) {
+        if (x(point) > loop.end + kShapeSameTime) {
+            release.fadeTo = std::min(x(point), 1.0);
+            break;
+        }
+        if (x(point) >= loop.end - kShapeSameTime) { // on the loop's end
+            const double next = point + 1 < count ? std::min(x(point + 1), 1.0) : 1.0;
+            release.fadeTo = next > loop.end + kShapeSameTime ? next : loop.end;
+            break;
+        }
+    }
+    release.glide = 1.0;
+}
+
+// What a Curve that has left its loop adds to its curve where it stands now (see leaveLoop()); 0 for any other.
+template <class Lfo, class Release>
+double leftOffset(const Lfo &lfo, const Release &release) {
+    if (!lfo.left || release.offset == 0.0)
+        return 0.0;
+    if (release.fadeTo > release.fadeFrom)
+        return release.offset *
+               std::clamp((release.fadeTo - lfo.phase) / (release.fadeTo - release.fadeFrom), 0.0, 1.0);
+    return release.offset * release.glide;
+}
+
+// Whether a Curve that has left its loop is still on its way to its curve's end, or its offset gliding out there.
+// Standing still (at 0 Hz) short of it, it never gets there: it counts as there.
+template <class Lfo, class Release>
+bool leftGoing(const Lfo &lfo, const Release &release) {
+    if (!lfo.left)
+        return false;
+    if (release.fadeTo <= release.fadeFrom && leftOffset(lfo, release) != 0.0) // gliding, whatever its rate
+        return true;
+    return lfo.phase < 1.0 && lfo.hz > 0.0;
 }
 
 } // namespace
@@ -166,6 +266,12 @@ Synth::Synth() : table_(paramTable()), waves_(waveTables()) {
     // Modulation takes an operator's Ratio past its range, to 128 (see kRatioModNorm).
     for (int op = 0; op < kOps; ++op)
         paramMax_[paramIndex(op, OpParam::Ratio)] = kRatioModNorm;
+    // And an operator's Phase round its cycle either way, past 0 % and 100 %, rather than stopping there.
+    for (int op = 0; op < kOps; ++op) {
+        paramMin_[paramIndex(op, OpParam::Phase)] = -kPhaseModCycles;
+        paramMax_[paramIndex(op, OpParam::Phase)] = kPhaseModCycles;
+    }
+    findAudioTargets();
 }
 
 namespace {
@@ -179,22 +285,111 @@ std::span<double> values(Levels &levels) {
 
 } // namespace
 
+void Synth::findAudioTargets() {
+    Levels probe;
+    auto field = [&probe](const double &f) { return static_cast<int16_t>(&f - values(probe).data()); };
+    auto put = [this](int index, AudioKind kind, int a, int b = -1, int16_t at = -1, AudioGate gate = AudioGate::None) {
+        if (index >= 0 && index < kVoiceParamCount)
+            audioTargets_[index] = {kind, gate, static_cast<int8_t>(a), static_cast<int8_t>(b), at};
+    };
+    for (int i = 0; i < kOps; ++i) {
+        put(paramIndex(i, OpParam::Out), AudioKind::Level, i, -1, field(probe.out[i]), AudioGate::Op);
+        put(paramIndex(i, OpParam::Pan), AudioKind::OpPan, i);
+        put(paramIndex(i, OpParam::Phase), AudioKind::OpPhase, i, -1, field(probe.phase[i]));
+        put(paramIndex(i, OpParam::Ratio), AudioKind::OpRatio, i);
+        put(paramIndex(i, OpParam::Transpose), AudioKind::OpTranspose, i);
+        put(paramIndex(i, OpParam::Detune), AudioKind::OpDetune, i);
+        put(paramIndex(i, OpParam::FixedFreq), AudioKind::OpFixedFreq, i);
+        put(paramIndex(i, OpParam::UnisonDetune), AudioKind::UnisonDetune, i);
+        put(paramIndex(i, OpParam::UnisonSpread), AudioKind::UnisonSpread, i);
+        put(paramIndex(i, OpParam::UnisonBlend), AudioKind::UnisonBlend, i);
+        put(paramIndex(i, OpParam::WarpAmount), AudioKind::WarpAmount, i);
+        put(paramIndex(i, OpParam::NoiseSlope), AudioKind::NoiseSlope, i);
+        for (int k = 0; k < static_cast<int>(kOpEnvFields.size()); ++k)
+            put(paramIndex(i, kOpEnvFields[static_cast<size_t>(k)]), AudioKind::OpEnv, i, k);
+        for (int f = 0; f < kFilters; ++f)
+            put(sendIndex(i, f), AudioKind::Level, i, f, field(probe.send[i][f]), AudioGate::OpFilter);
+        for (int sh = 0; sh < kShapers; ++sh)
+            put(shaperSendIndex(i, sh), AudioKind::Level, i, sh, field(probe.shaperSend[i][sh]),
+                AudioGate::OpShaper);
+        for (int to = 0; to < kOps; ++to)
+            put(matrixIndex(i, to), AudioKind::Route, i, to, field(probe.index[i][to]));
+    }
+    for (int f = 0; f < kFilters; ++f) {
+        for (int to = 0; to < kOps; ++to)
+            put(filterModIndex(f, to), AudioKind::Route, kOps + f, to, field(probe.filterIndex[f][to]));
+        for (int to = 0; to < kFilters; ++to)
+            put(filterLinkIndex(f, to), AudioKind::Level, f, to, field(probe.link[f][to]), AudioGate::FilterFilter);
+        for (int sh = 0; sh < kShapers; ++sh)
+            put(filterShaperIndex(f, sh), AudioKind::Level, f, sh, field(probe.filterShaper[f][sh]),
+                AudioGate::FilterShaper);
+        put(paramIndex(f, FilterParam::Out), AudioKind::Level, f, -1, field(probe.filterOut[f]));
+        put(paramIndex(f, FilterParam::Mix), AudioKind::Level, f, -1, field(probe.filterMix[f]));
+        put(paramIndex(f, FilterParam::Cutoff), AudioKind::Filter, f, 0);
+        put(paramIndex(f, FilterParam::KeyTrack), AudioKind::Filter, f, 1);
+        put(paramIndex(f, FilterParam::Resonance), AudioKind::Filter, f, 5);
+        put(paramIndex(f, FilterParam::Drive), AudioKind::Filter, f, 6);
+        put(paramIndex(f, FilterParam::Vowel), AudioKind::Filter, f, 7);
+        put(paramIndex(f, FilterParam::Morph), AudioKind::Filter, f, 8);
+    }
+    for (int sh = 0; sh < kShapers; ++sh) {
+        for (int to = 0; to < kOps; ++to)
+            put(shaperModIndex(sh, to), AudioKind::Route, kOps + kFilters + sh, to, field(probe.shaperIndex[sh][to]));
+        for (int to = 0; to < kShapers; ++to)
+            put(shaperShaperIndex(sh, to), AudioKind::Level, sh, to, field(probe.shaperShaper[sh][to]),
+                AudioGate::ShaperShaper);
+        for (int f = 0; f < kFilters; ++f)
+            put(shaperFilterIndex(sh, f), AudioKind::Level, sh, f, field(probe.shaperLink[sh][f]),
+                AudioGate::ShaperFilter);
+        put(paramIndex(sh, ShaperParam::Out), AudioKind::Level, sh, -1, field(probe.shaperDirect[sh]),
+            AudioGate::Shaper);
+        const ShaperParams fields = shaperParams(kFxSlots + sh);
+        put(fields.drive, AudioKind::Shaper, sh, 0);
+        put(fields.output, AudioKind::Shaper, sh, 1);
+        put(fields.mix, AudioKind::Shaper, sh, 2);
+    }
+    put(paramIndex(GlobalParam::Pitch), AudioKind::GlobalPitch, -1);
+    put(paramIndex(GlobalParam::FmAmount), AudioKind::FmAmount, -1);
+    put(paramIndex(GlobalParam::Pan), AudioKind::GlobalPan, -1);
+}
+
+int Synth::audioLane(int target) {
+    for (int l = 0; l < audioLaneCount_; ++l)
+        if (audioLanes_[l].target == target)
+            return l;
+    AudioLane &lane = audioLanes_[audioLaneCount_];
+    lane = {};
+    lane.target = target;
+    lane.at = audioTargets_[target];
+    return audioLaneCount_++;
+}
+
 float *Synth::combLine(const Voice &v, int filter, int channel) {
     const size_t voice = static_cast<size_t>(&v - voices_.data());
     return &combs_[((voice * kFilters + filter) * 2 + channel) * combSize_];
 }
 
 void Synth::prepare(double sampleRate, int capacity, int oversampling) {
+    // The notes still playing end here, as in reset(): the host waits for each one's end, which the next block
+    // reports. (Gathered first: what holds them goes with the voices. The keys the sequencer took, reset() ends.)
+    std::vector<NoteRef> ending(ended_.begin(), ended_.end());
+    for (const Voice *v : active_)
+        if (live(*v))
+            ending.push_back(v->note);
+    for (const HeldNote &held : held_) // a mono note a later one took over
+        ending.push_back(held.note);
     sampleRate_ = sampleRate;
-    oversampling_ = oversampling >= 8 ? 8 : oversampling >= 4 ? 4 : oversampling >= 2 ? 2 : 1;
+    oversampling_ = voiceFactor(oversampling);
     rate_ = sampleRate * oversampling_;
+    stackFilters_ = clip::stackFilters(rate_);
     bend_ = 0.0;
     globalMod_.fill(0.0);
     sharedStale_ = true;
+    seqStale_ = true;
     changedCount_ = 0;
     capacity_ = std::clamp(capacity, 1, kMaxVoices);
+    active_.clear(); // first: the voices it points at go, even if there is no memory for the new ones
     voices_.assign(static_cast<size_t>(capacity_ + std::clamp(capacity_, kFadeSlots, kMaxFadeSlots)), Voice{});
-    active_.clear();
     active_.reserve(voices_.size()); // never grows past this on the audio thread
     combSize_ = combLength(rate_);
     combs_.assign(voices_.size() * kFilters * 2 * combSize_, 0.0f);
@@ -208,15 +403,28 @@ void Synth::prepare(double sampleRate, int capacity, int oversampling) {
         Analyzer::prepare(filterAnalyzed_[f], kFxSlots + f, kFxSlots + kFilters); // apart from the effects'
     }
     analyzer_.prepare(sampleRate);
-    effects_.prepare(sampleRate);
+    effects_->prepare(sampleRate);
     noiseColor_.prepare(rate_, sampleRate);
     volumeGlide_ = 1.0 - std::exp(-1.0 / (kVolumeGlide * sampleRate));
+    voiceFmRange_ = cutoffFmRange(rate_);
+    fxFmDelay_ = std::clamp(static_cast<int>(roundFast(decimatorDelay(sampleRate, oversampling_))), 0, kFxFmDelay - 1);
+    fxFmDecay_ = std::exp(-1.0 / (kFxFmJump * sampleRate));
+    { // the DC blocker's high-pass (see DcBlocker)
+        const double k = std::tan(std::numbers::pi * 5.0 / sampleRate), norm = 1.0 / (1.0 + std::sqrt(2.0) * k + k * k);
+        dcCoefs_ = {norm, -2.0 * norm, norm, 2.0 * (k * k - 1.0) * norm, (1.0 - std::sqrt(2.0) * k + k * k) * norm};
+        // Its drain, exp(-(t / kDcDrain)^2) sample by sample: e^(-(2n + 1) / w^2) from the nth sample to the next.
+        const double w = kDcDrain * sampleRate;
+        dcDrains_ = {std::exp(-1.0 / (w * w)), std::exp(-2.0 / (w * w))};
+    }
     ended_.clear();
     // Every note that ends in one block is reported at its end: room for a burst of them far past the voices.
-    ended_.reserve(std::max<size_t>(voices_.size() * 2 + 16, kMaxEndedNotes));
+    ended_.reserve(std::max<size_t>({voices_.size() * 2 + 16, kMaxEndedNotes, ending.size()}));
+    for (const NoteRef &note : ending)
+        reportEnded(note);
     held_.clear();
     held_.reserve(256);
     limit_ = capacity_;
+    seq_.prepare(sampleRate);
     reset();
 }
 
@@ -232,7 +440,9 @@ void Synth::reset() {
     for (const HeldNote &held : held_) // a mono note a later one took over
         reportEnded(held.note);
     held_.clear();
-    lastKey_ = -1.0;
+    releaseKeys({-1, -1, -1, -1});
+    seq_.reset();
+    lastKey_ = std::numeric_limits<double>::quiet_NaN();
     freeLfos_ = {};
     cc_ = {};
     channelPressure_ = 0.0;
@@ -247,24 +457,43 @@ void Synth::reset() {
         filterDecimators_[f].reset();
         filterAnalyzed_[f].clear();
     }
-    effects_.reset();
+    effects_->reset();
+    for (int slot = 0; slot < kFxSlots; ++slot) {
+        effects_->setCutoffFm(slot, nullptr);
+        fxCutoffFm_[slot] = {};
+    }
+    fxFmLive_ = false;
+    fxFmOrder_ = 0;
     fxPitch_ = 60.0;
     fxTail_.on = false;
     fxLast_ = nullptr;
     volumeGain_ = -1.0; // set at once, the first time round
+    dcBlockers_ = {};
     outPeak_ = {};
     clipHold_ = 0.0;
     outScope_ = {};
 }
 
-void Synth::advanceLfo(Lfo &lfo, double hz, uint32_t frames, uint32_t &rng, bool oneShot, double chaos) const {
+void Synth::advanceLfo(Lfo &lfo, double hz, uint32_t frames, uint32_t &rng, bool oneShot, double chaos,
+                       LfoLoop loop, CurveRelease *release) const {
     lfo.hz = hz;
+    const double before = lfo.phase;
     lfo.phase += hz * frames / sampleRate_;
-    if (oneShot && lfo.phase >= 1.0) { // stays at the end of its one cycle
-        lfo.phase = 1.0;
-        lfo.hz = 0.0;
-    } else if (lfo.phase >= 1.0) {
-        lfo.phase -= std::floor(lfo.phase);
+    if (lfo.left) { // a Curve let go in Sustain: on to its curve's end, where it stays, its offset fading
+        if (release && release->fadeTo <= release->fadeFrom)
+            release->glide = std::max(release->glide - frames / (kCurveGlide * sampleRate_), 0.0);
+        if (lfo.phase >= 1.0) {
+            lfo.phase = 1.0;
+            lfo.hz = 0.0;
+        }
+    } else if (oneShot) { // its whole cycle once, whatever its loop, staying at its end
+        if (lfo.phase >= 1.0) {
+            lfo.phase = 1.0;
+            lfo.hz = 0.0;
+        }
+    } else if (loopPhase(before, lfo.phase, loop)) {
+        if (!(loop.end > loop.start)) // a loop of no length: it stays at its start
+            lfo.hz = 0.0;
         lfo.from = lfo.held; // Random takes a new value each cycle
         lfo.held = randomStep(lfo.held, chaos, rng);
     }
@@ -273,6 +502,26 @@ void Synth::advanceLfo(Lfo &lfo, double hz, uint32_t frames, uint32_t &rng, bool
 void Synth::noteOn(const NoteRef &note, double velocity) {
     if (note.key < 0 || note.key > 127 || voices_.empty())
         return;
+    // In Key and Latch, the sequencer takes the host's keys: they start and transpose its pattern, and no voice plays
+    // them (their ends are reported as they come up).
+    if (note.port != kSeqPort && note.port != kAuditionPort && seq_.takesKeys()) {
+        if (keysTakenCount_ == static_cast<int>(keysTaken_.size())) { // forget the oldest, reporting its end
+            reportEnded(keysTaken_[0]);
+            std::copy(keysTaken_.begin() + 1, keysTaken_.end(), keysTaken_.begin());
+            --keysTakenCount_;
+        }
+        keysTaken_[keysTakenCount_++] = note;
+        seq_.keyDown(note.key);
+        return;
+    }
+    // A key the tuning leaves unmapped plays nothing.
+    if (unmapped(note)) {
+        reportEnded(note);
+        return;
+    }
+    // Every note a voice plays starts the global LFOs again (see lfoGlobal()), at the next render(), which starts at
+    // the note's frame: a host's note splits the block there, and the sequencer's notes start between spans.
+    globalRestart_ = true;
     // A velocity that isn't a number plays as 0, so the note still plays out and ends.
     const HeldNote played{note, std::isfinite(velocity) ? std::clamp(velocity, 0.0, 1.0) : 0.0};
     // Another key is still down, or the pedal holds a note: played legato.
@@ -286,11 +535,12 @@ void Synth::noteOn(const NoteRef &note, double velocity) {
     }
     held_.push_back(played);
 
-    // Glide starts wherever the newest voice is right now, or at the last note.
+    // Glide starts wherever the newest voice is right now, bent as the sequencer bends its note, or at the last note.
     Voice *newest = newestVoice();
-    const double from = newest ? newest->glide : lastKey_;
-    const bool glide = from >= 0.0 && (glideAlways_ || overlapping);
-    lastKey_ = note.key;
+    const double from = newest ? newest->glide + newest->seqTune : lastKey_;
+    const bool glide = std::isfinite(from) && (glideAlways_ || overlapping); // a tuned pitch may be below 0
+    const double retune = retuneOf(note);
+    lastKey_ = note.key + retune;
 
     if (mono_ && newest) {
         // Mono: the sounding voice moves to the new note. Legato keeps its
@@ -306,8 +556,13 @@ void Synth::noteOn(const NoteRef &note, double velocity) {
     // voice is stolen for it, which may be that one.
     struct Joined {
         std::array<Envelope, kOps> ops;
+        std::array<DrawnEnvelope, kOps> drawn;
+        std::array<RateEnvelope, kOps> rateEnvs;
         std::array<Envelope, kMaxSources> modEnvs;
         std::array<Lfo, kMaxSources> lfos;
+        std::array<double, kMaxSources> follow; // its Curves' Slew, where it has run a block (else none yet)
+        bool followed = false;
+        std::array<Follower, kMaxSources> followers; // what its Followers hear and put out
     };
     std::optional<Joined> joined;
     if (legato_ && overlapping) {
@@ -322,8 +577,13 @@ void Synth::noteOn(const NoteRef &note, double velocity) {
             joined.emplace();
             for (int op = 0; op < kOps; ++op)
                 joined->ops[op] = with->ops[op].env;
+            joined->drawn = with->drawn; // its Envelopes follow these from its first block on
+            joined->rateEnvs = with->rateEnvs;
             joined->modEnvs = with->modEnvs;
             joined->lfos = with->lfos;
+            joined->follow = with->follow;
+            joined->followed = !with->fresh;
+            joined->followers = with->followers;
         }
     }
     // A key struck again while the pedal holds its note: that note goes into its release, the new one taking over.
@@ -345,7 +605,8 @@ void Synth::noteOn(const NoteRef &note, double velocity) {
     v.velocity = played.velocity;
     v.order = noteCounter_++;
     v.rng = static_cast<uint32_t>(v.order * 2654435761u) | 1u;
-    v.glide = glide ? from : note.key;
+    v.retune = retune;
+    v.glide = glide ? from : note.key + retune;
     v.fresh = true;
     v.newRandom = true;
     v.auxOut.fill(0.0); // a new note's sources have put out nothing yet
@@ -353,26 +614,119 @@ void Synth::noteOn(const NoteRef &note, double velocity) {
     if (joined) { // fading in, since its envelopes may start well above nothing
         for (int op = 0; op < kOps; ++op)
             v.ops[op].env = joined->ops[op];
+        v.drawn = joined->drawn;
+        v.rateEnvs = joined->rateEnvs;
         v.modEnvs = joined->modEnvs;
         v.lfos = joined->lfos;
         v.keepLfos = true;
+        v.followers = joined->followers; // its Followers carry on as the held voice's, hearing its last block
+        // Its Curves' Slew carries on from where the held voice's stood (MIDI sources start afresh, from v.fresh).
+        if (joined->followed) {
+            v.follow = joined->follow;
+            v.keepFollow = true;
+        }
         v.fade = 0.0;
         return;
     }
     for (Operator &op : v.ops)
         op.env.start();
+    for (DrawnEnvelope &drawn : v.drawn)
+        drawn.start();
+    for (RateEnvelope &rates : v.rateEnvs)
+        rates.start();
     for (Envelope &env : v.modEnvs)
         env.start();
-    for (Lfo &lfo : v.lfos) { // the first step and the start phase come in the voice's first block
-        lfo.from = lfo.held = nextRandom(v.rng);
+    // The first step and the start phase come in the voice's first block. The places past the first kFirstSources draw
+    // their steps from a stream of their own, so that the voice's (its noise, its other draws) goes on as it did
+    // before they came.
+    uint32_t laterRng = static_cast<uint32_t>(v.order * 2246822519u) | 1u;
+    for (int s = 0; s < kMaxSources; ++s) {
+        Lfo &lfo = v.lfos[s];
+        lfo.from = lfo.held = nextRandom(s < kFirstSources ? v.rng : laterRng);
         lfo.restart = true;
     }
 }
 
+bool Synth::releaseKeys(const NoteRef &match) {
+    bool any = false;
+    for (int i = keysTakenCount_; i-- > 0;) {
+        if (!matches(match, keysTaken_[i]))
+            continue;
+        const NoteRef note = keysTaken_[i];
+        std::copy(keysTaken_.begin() + i + 1, keysTaken_.begin() + keysTakenCount_, keysTaken_.begin() + i);
+        --keysTakenCount_;
+        reportEnded(note);
+        // The key goes up for the sequencer once no other note holds it (two notes on one key, by their ids or MPE).
+        if (std::none_of(keysTaken_.begin(), keysTaken_.begin() + keysTakenCount_,
+                         [&](const NoteRef &other) { return other.key == note.key; }))
+            seq_.keyUp(note.key);
+        any = true;
+    }
+    // Let go of every key, the sequencer stops (in Key) and what it plays ends.
+    if (any && !seq_.wantsProcessing())
+        applySeqEvents(seq_.stopAll(seqEvents_));
+    return any;
+}
+
+void Synth::applySeqEvent(const SeqEvent &e) {
+    const NoteRef note{e.id, kSeqPort, 0, static_cast<int16_t>(e.key)};
+    if (!e.on) {
+        noteOff(note);
+        return;
+    }
+    noteOn(note, e.velocity);
+    // A bent note starts where its bend does, and goes on along it through the stretch.
+    const SeqBend *bend = nullptr;
+    for (const SeqBend &b : seq_.bends())
+        if (b.id == e.id)
+            bend = &b;
+    if (e.bend == 0.0 && !bend)
+        return;
+    for (Voice *v : active_)
+        if (live(*v) && v->note.port == kSeqPort && v->note.noteId == e.id) {
+            v->seqTune = e.bend;
+            if (bend)
+                bendVoice(*v, *bend, seqPlanFrame_);
+        }
+}
+
+void Synth::bendVoice(Voice &v, const SeqBend &b, uint32_t frame) {
+    // Where the bend is `frame` frames into the stretch, and how far it goes a frame from there to the stretch's end.
+    if (frame >= seqCovered_ || seqCovered_ <= b.frame) {
+        v.seqTune = v.seqTuneTo = b.to;
+        v.seqTuneLeft = 0;
+        return;
+    }
+    if (frame > b.frame)
+        v.seqTune = b.from + (b.to - b.from) * (frame - b.frame) / static_cast<double>(seqCovered_ - b.frame);
+    else
+        v.seqTune = b.from;
+    v.seqTuneTo = b.to;
+    v.seqTuneLeft = seqCovered_ - frame;
+    v.seqTuneStep = (b.to - v.seqTune) / v.seqTuneLeft;
+}
+
+void Synth::applySeqBends(uint32_t covered) {
+    seqCovered_ = covered;
+    for (const SeqBend &b : seq_.bends())
+        for (Voice *v : active_)
+            if (live(*v) && v->note.port == kSeqPort && v->note.noteId == b.id)
+                bendVoice(*v, b, 0);
+}
+
+void Synth::applySeqEvents(int count) {
+    for (int i = 0; i < count; ++i)
+        applySeqEvent(seqEvents_[i]);
+}
+
 void Synth::noteOff(const NoteRef &match) {
+    if (match.port != kSeqPort)
+        releaseKeys(match);
+    // The sequencer's notes end only as it ends them: a host's note-off with wildcards leaves them alone.
+    auto hits = [&](const NoteRef &note) { return matches(match, note) && (note.port != kSeqPort || match.port == kSeqPort); };
     // Let go of the matching keys.
     for (size_t i = held_.size(); i-- > 0;) {
-        if (!matches(match, held_[i].note))
+        if (!hits(held_[i].note))
             continue;
         const NoteRef note = held_[i].note;
         held_.erase(held_.begin() + static_cast<std::ptrdiff_t>(i));
@@ -387,7 +741,7 @@ void Synth::noteOff(const NoteRef &match) {
         // notes off leaves none, and the voice releases where it is). A key another voice plays already (notes held
         // in poly as mono came on) isn't played twice: this voice releases instead.
         const auto down = std::find_if(held_.rbegin(), held_.rend(),
-                                       [&](const HeldNote &held) { return !matches(match, held.note); });
+                                       [&](const HeldNote &held) { return !hits(held.note); });
         if (mono_ && down != held_.rend() && !voicePlaying(down->note)) {
             reportEnded(note);
             moveVoice(*v, *down, !legato_, true);
@@ -396,7 +750,7 @@ void Synth::noteOff(const NoteRef &match) {
     // Release what is left, including voices whose keys weren't tracked (e.g.
     // started before a play-mode change); the pedal holds them instead while it is down.
     for (Voice *v : active_)
-        if (live(*v) && !v->released && !v->sustained && matches(match, v->note))
+        if (live(*v) && !v->released && !v->sustained && hits(v->note))
             letGo(*v);
 }
 
@@ -431,10 +785,20 @@ void Synth::setPedal(int channel, bool down) {
 
 void Synth::allNotesOff(int channel) {
     noteOff(channelMatch(channel));
+    stopLatch();
+}
+
+// After all notes off, a pattern Latch plays on stops, and the notes it holds end.
+void Synth::stopLatch() {
+    seq_.unlatch();
+    if (seq_.sounding() && !seq_.wantsProcessing())
+        applySeqEvents(seq_.stopAll(seqEvents_));
 }
 
 void Synth::allSoundOff(int channel) {
     const NoteRef match = channelMatch(channel);
+    releaseKeys(match);
+    stopLatch();
     for (size_t i = held_.size(); i-- > 0;) {
         if (!matches(match, held_[i].note))
             continue;
@@ -448,10 +812,17 @@ void Synth::allSoundOff(int channel) {
             startFade(v); // its note ends now; its sound in a few milliseconds
     });
     if (match.channel < 0)
-        effects_.flush();
+        effects_->flush();
+}
+
+void Synth::silence() {
+    if (activeVoiceCount() > 0 || effectsRinging() || holdsKeys() || seq_.sounding())
+        allSoundOff(-1);
 }
 
 void Synth::choke(const NoteRef &match) {
+    if (match.port != kSeqPort)
+        releaseKeys(match);
     for (size_t i = held_.size(); i-- > 0;) {
         if (!matches(match, held_[i].note))
             continue;
@@ -478,11 +849,16 @@ void Synth::moveVoice(Voice &v, const HeldNote &to, bool retrigger, bool glide) 
     v.silent = false;
     v.tail = false;
     v.order = noteCounter_++;
+    v.retune = retuneOf(to.note);
     if (!glide)
-        v.glide = to.note.key;
-    // The new note brings its own host modulation and expressions.
+        v.glide = to.note.key + v.retune;
+    else // from where the sequencer bent the note before
+        v.glide += v.seqTune;
+    // The new note brings its own host modulation and expressions, and its own bend.
     clearVoiceMods(v);
     v.tuning = 0.0;
+    v.seqTune = v.seqTuneTo = v.seqTuneStep = 0.0;
+    v.seqTuneLeft = 0;
     v.exprGain = 1.0;
     v.exprPan = 0.0;
     v.pressure = -1.0;
@@ -493,12 +869,17 @@ void Synth::moveVoice(Voice &v, const HeldNote &to, bool retrigger, bool glide) 
         // Envelopes restart from their current level, so there's no click.
         for (Operator &op : v.ops)
             op.env.start();
+        for (DrawnEnvelope &drawn : v.drawn)
+            drawn.start();
+        for (RateEnvelope &rates : v.rateEnvs)
+            rates.start();
         for (Envelope &env : v.modEnvs)
             env.start();
         for (Lfo &lfo : v.lfos) { // Random carries on from the value it holds (standing still, takes a new one)
             lfo.phase = 0.0;
             lfo.from = lfo.held;
             lfo.restart = true;
+            lfo.letGo = lfo.left = false; // a Curve in Sustain loops again
         }
     }
 }
@@ -516,8 +897,14 @@ void Synth::releaseVoice(Voice &v) {
     v.released = true;
     for (Operator &op : v.ops)
         op.env.release();
+    for (DrawnEnvelope &drawn : v.drawn)
+        drawn.release();
+    for (RateEnvelope &rates : v.rateEnvs)
+        rates.release();
     for (Envelope &env : v.modEnvs)
         env.release();
+    for (Lfo &lfo : v.lfos) // a Curve in Sustain leaves its loop in its next block (see leaveLoop())
+        lfo.letGo = true;
 }
 
 Synth::Voice *Synth::newestVoice() {
@@ -644,7 +1031,14 @@ void Synth::applyMacros(const ParamValues &params) {
     // The knobs first, as the macros' and the mod wheel's slots on them take them, then what the knobs move.
     macroGraph_ = macroGraph(get);
     macroSet_ = macroKnobsSet(get);
-    macroKnobs_ = sharedMacroKnobs(get, macroGraph_);
+    for (int m = 0; m < kMacros; ++m) { // a curve playing holds its knob, the host's modulation on top; the editor shows it
+        const double set = macroSet_[m];
+        if (seqMacroHeld_ >> m & 1u)
+            macroSet_[m] = std::clamp(seqMacro_[m] + globalMod_[paramIndex(m, MacroParam::Value)], 0.0, 1.0);
+        seqMacroAdded_[m] = macroSet_[m] - set;
+    }
+    macroKnobs_ = macroSet_;
+    runMacroGraph(macroGraph_, get, macroKnobs_, nullptr, [](int) { return -1.0; }, [](int, int, double) {});
     voiceMovedSlotCount_ = 0;
     forEachMacroMod(get, macroKnobs_, [&](int target, double offset, int source, int slot) {
         macroMod_[target] += offset;
@@ -662,6 +1056,7 @@ void Synth::applyMacros(const ParamValues &params) {
             get(slotCurveIndex(source, slot)),
             get(slotAmountIndex(source, slot)) * get(slotScaleIndex(source, slot)) *
                 (table_[target].max - table_[target].min),
+            get(slotAuxDepthIndex(source, slot)),
             bipolar,
             offset};
     });
@@ -671,8 +1066,9 @@ void Synth::applyMacros(const ParamValues &params) {
             continue;
         for (int slot = 0; slot < kSlots; ++slot) {
             const int target = slotTarget(params[slotTargetIndex(source, slot)]);
+            // (The sequencer's feel too, past kModulatedCount: feedSeqFeel() takes it from the newest voice.)
             if (const int aux = slotAux(get, source, slot); aux >= 0 && runsPerVoice(aux) && target >= 0 &&
-                                                             target < kModulatedCount &&
+                                                             (target < kModulatedCount || isSeqFeel(target)) &&
                                                              params[slotBypassIndex(source, slot)] < 0.5)
                 voiceMacroSlots_[voiceMacroSlotCount_++] = {source, slot};
         }
@@ -680,6 +1076,105 @@ void Synth::applyMacros(const ParamValues &params) {
 }
 
 void Synth::render(float *left, float *right, uint32_t frames, const ParamValues &params, bool sameParams) {
+    // The patch's own tuning, key by key, as its params may have changed: what the notes started from here play in.
+    if ((!sameParams || !patchTuningRead_) && !patchTuningFresh_) {
+        tuningTable(params, patchTuning_);
+        patchTuningRead_ = true;
+    }
+    patchTuningFresh_ = false;
+    // The sequencer plans its notes a stretch at a time, and the voices render up to each note it starts or ends, at
+    // its sample, and up to where its curves move on; through the stretches between, they run on. Its pattern is read
+    // again only when its params may have changed.
+    seq_.configure(params, seqStale_ || !sameParams);
+    seqStale_ = false;
+    // Switched off, set to Host or played by the Play button: the keys it took are over.
+    if (keysTakenCount_ > 0 && !seq_.takesKeys())
+        releaseKeys({-1, -1, -1, -1});
+    if (!seq_.enabled()) {
+        if (seq_.sounding())
+            applySeqEvents(seq_.stopAll(seqEvents_));
+        feedSeqFeel(params); // for the editor, which shows where modulation takes them
+        followSeqCurves();
+        renderSpan(left, right, frames, params, sameParams);
+        return;
+    }
+    constexpr uint32_t kSeqStretch = 256;
+    uint32_t rendered = 0; // the frames the voices have rendered; those planned past it, they render on through
+    for (uint32_t done = 0; done < frames;) {
+        uint32_t covered = 0;
+        // Where the transport stands as the stretch starts: renderSpan() moves it on through the frames it renders.
+        const double beats = playing_ ? songBeats_ + (done - rendered) / sampleRate_ * tempo_ / 60.0 : songBeats_;
+        feedSeqFeel(params);
+        const int count =
+            seq_.plan(std::min(frames - done, kSeqStretch), tempo_, playing_, beats, seqEvents_, covered);
+        seqCovered_ = std::max(covered, 1u);
+        // The voices hear the curves where they stood up to here, and the bent notes' bends from here.
+        const bool moved = seqCurvesMoved();
+        if (moved || !seq_.bends().empty()) {
+            if (done > rendered) {
+                renderSpan(left + rendered, right + rendered, done - rendered, params, sameParams);
+                sameParams = true;
+                rendered = done;
+            }
+            if (moved)
+                followSeqCurves();
+            applySeqBends(seqCovered_);
+        }
+        for (int i = 0; i < count; ++i) {
+            const uint32_t frame = done + std::min(seqEvents_[i].frame, covered);
+            if (frame > rendered) {
+                renderSpan(left + rendered, right + rendered, frame - rendered, params, sameParams);
+                sameParams = true;
+                rendered = frame;
+            }
+            seqPlanFrame_ = frame - done;
+            applySeqEvent(seqEvents_[i]);
+        }
+        done += std::max(covered, 1u);
+    }
+    if (frames > rendered)
+        renderSpan(left + rendered, right + rendered, frames - rendered, params, sameParams);
+}
+
+double Synth::seqCurveValue(SeqCurve c) const {
+    const double v = seq_.curve(c);
+    return std::isfinite(v) ? v : 0.0;
+}
+
+bool Synth::seqCurvesMoved() const {
+    if (seqCurveValue(SeqCurve::Bend) != seqBend_ || seqCurveValue(SeqCurve::ModWheel) != seqWheel_)
+        return true;
+    for (int m = 0; m < kMacros; ++m) {
+        const double knob = seq_.curve(seqMacroCurve(m));
+        const bool held = std::isfinite(knob);
+        if (held != ((seqMacroHeld_ >> m & 1u) != 0) || (held && knob != seqMacro_[m]))
+            return true;
+    }
+    return false;
+}
+
+void Synth::followSeqCurves() {
+    seqBend_ = seqCurveValue(SeqCurve::Bend);
+    const double wheel = seqCurveValue(SeqCurve::ModWheel);
+    if (wheel != seqWheel_) { // the mod wheel's knob moved, and what it moves with it
+        seqWheel_ = wheel;
+        paramChanged(paramIndex(GlobalParam::ModWheel));
+    }
+    uint32_t heldNow = 0;
+    for (int m = 0; m < kMacros; ++m) {
+        const double knob = seq_.curve(seqMacroCurve(m));
+        const bool held = std::isfinite(knob);
+        if (held)
+            heldNow |= 1u << m;
+        if (held != ((seqMacroHeld_ >> m & 1u) != 0) || (held && knob != seqMacro_[m])) {
+            seqMacro_[m] = held ? knob : 0.0; // the macro's knob moved, and what it moves with it
+            paramChanged(paramIndex(m, MacroParam::Value));
+        }
+    }
+    seqMacroHeld_ = heldNow;
+}
+
+void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamValues &params, bool sameParams) {
     std::fill_n(left, frames, 0.0f);
     std::fill_n(right, frames, 0.0f);
     bendSet_ = params[paramIndex(GlobalParam::PitchBend)];
@@ -717,16 +1212,42 @@ void Synth::render(float *left, float *right, uint32_t frames, const ParamValues
             }
             scope_.live = scopeVoice_ != nullptr;
         }
+        // The filter effects' FM follows the newest voice (see runOpSources()).
+        fxFmCount_ = 0;
+        fxFmOps_ = 0;
+        fxFmVoice_ = nullptr;
+        fxFmWanted_ = fxFmTargets_ != 0 && fxFmWantedNow(params);
+        if (fxFmWanted_) {
+            fxFmVoice_ = newestVoice();
+            for (std::array<float, kFxFmBlock> &out : fxOpOut_)
+                out.fill(0.0f);
+        }
         bool sounding = false;
         forEachActive([&](Voice &v) { // in their order, as they always summed; one may end as it renders
             renderBlock(v, mix_[0].data(), mix_[1].data(), n, params);
             sounding = true;
         });
+        const bool dcHeard = effects_->hearsEffect();
         for (int c = 0; c < 2; ++c) {
+            float *out = (c == 0 ? left : right) + done;
             if (sounding)
-                decimators_[c].process(mix_[c].data(), (c == 0 ? left : right) + done, static_cast<int>(n));
+                decimators_[c].process(mix_[c].data(), out, static_cast<int>(n));
             else
                 decimators_[c].reset();
+            // The voices' DC taken out before the effects (see DcBlocker). A block of silence clears it, at once
+            // with no effect to hear the step, else once its tail has drained.
+            DcBlocker &dc = dcBlockers_[c];
+            if (std::all_of(out, out + n, [](float x) { return x == 0.0f; })) {
+                if (!dcHeard || dc.rungOut())
+                    dc = {};
+                else
+                    for (uint32_t s = 0; s < n; ++s)
+                        out[s] = dc.drainRun(dcCoefs_, dcDrains_);
+            } else {
+                dc.drain = 0.0;
+                for (uint32_t s = 0; s < n; ++s)
+                    out[s] = dc.run(out[s], dcCoefs_);
+            }
         }
         if (analyzing_)
             analyzeFilters(n, sounding, params);
@@ -776,7 +1297,9 @@ void Synth::render(float *left, float *right, uint32_t frames, const ParamValues
 
         // So are the free and anchored LFOs' clocks, which run even while no voice listens.
         runSharedLfos(params, newest, n, done + n);
-        effects_.process(left + done, right + done, n, fxParams_, tempo_, fxPitch_);
+        if (fxFmWanted_ || fxFmLive_)
+            runFxCutoffFm(n);
+        effects_->process(left + done, right + done, n, fxParams_, tempo_, fxPitch_);
         // The tail's modulation stops once the effects have been silent for a while: the params then go back to
         // their knobs where nothing is heard, and the effects can rest.
         if (fxTail_.on) {
@@ -820,6 +1343,8 @@ void Synth::shareAll(const ParamValues &params) {
     for (int from = 0; from < kRouteSources; ++from)
         for (int to = 0; to < kOps; ++to)
             routeModes_[from][to] = from == to ? RouteMode::Phase : routeMode(params[routeModeIndex(from, to)]);
+    for (int op = 0; op < kOps; ++op)
+        dx7Feedback_[op] = feedbackMode(params[feedbackModeIndex(op)]) == FeedbackMode::Dx7;
     voiceBaseReady_ = false; // what the voices share is summed again for these params, once a voice needs it
     for (int op = 0; op < kOps; ++op) // the Custom waves take their partials, built again once played (renderBlock())
         customWaves_[op].update(
@@ -859,7 +1384,8 @@ bool changesShared(int index) {
             for (int slot = 0; slot < kSlots; ++slot)
                 for (const int i : {slotTargetIndex(source, slot), slotAmountIndex(source, slot),
                                     slotAuxIndex(source, slot), slotScaleIndex(source, slot),
-                                    slotCurveIndex(source, slot), slotBypassIndex(source, slot)})
+                                    slotCurveIndex(source, slot), slotAuxDepthIndex(source, slot),
+                                    slotBypassIndex(source, slot)})
                     r[i] = true;
         for (int source = kMaxSources; source < kAllSources; ++source) // the knobs: the Mod Wheel's is a global
             if (hasKnob(source))
@@ -896,21 +1422,63 @@ void Synth::shareChanged(const ParamValues &params) {
     }
 }
 
+bool Synth::holdsKeys() const {
+    auto byKey = [](const NoteRef &note) { return note.port != kSeqPort && note.port != kAuditionPort; };
+    if (keysTakenCount_ > 0)
+        return true;
+    for (const HeldNote &held : held_)
+        if (byKey(held.note))
+            return true;
+    for (const Voice *v : active_)
+        if (live(*v) && !v->released && byKey(v->note)) // a pedal's note too (sustained, not released)
+            return true;
+    return false;
+}
+
+void Synth::feedSeqFeel(const ParamValues &params) {
+    // What is set, with the host's and the macros' modulation, and the slots of the newest voice, or with none, the
+    // last one's as the effects ring out (see fxTailBlock()), as the effects take theirs: the sequencer is shared too.
+    std::array<double, kSeqFeelCount> feel{};
+    for (int k = 0; k < kSeqFeelCount; ++k) {
+        const int i = seqFeelIndex(k);
+        feel[k] = params[i] + globalMod_[i] + macroMod_[i];
+    }
+    const Voice *newest = newestVoice();
+    const SlotMod *mods = newest ? newest->slotMods.data() : fxTail_.on ? fxTailMods_.data() : nullptr;
+    const int count = newest ? newest->slotModCount : fxTail_.on ? fxTailModCount_ : 0;
+    for (int m = 0; m < count; ++m)
+        if (const int k = seqFeelOf(mods[m].index); k >= 0)
+            feel[k] += mods[m].offset;
+    for (int k = 0; k < kSeqFeelCount; ++k) {
+        const int i = seqFeelIndex(k);
+        feel[k] = std::isfinite(feel[k]) ? std::clamp(feel[k], table_[i].min, table_[i].max) : table_[i].def;
+        seqFeel_[k] = feel[k] - std::clamp(params[i], table_[i].min, table_[i].max);
+    }
+    seq_.setFeel(feel);
+}
+
 void Synth::startFxTail(const Voice &v, const ParamValues &params) {
     fxTail_.on = true;
     fxTail_.silent = 0.0;
     fxTail_.lfos = v.lfos;
+    fxTail_.curveReleases = v.curveReleases;
+    fxTail_.follow = v.follow;
     fxTail_.auxOut = v.auxOut;
+    std::fill_n(fxTail_.auxOut.begin() + kOpSource, kOps, 0.0); // the voice's operators have stopped
     fxTail_.rng = v.rng;
     // The LFOs' slots are worked out again each block; the other sources' keep what they gave last.
     fxTail_.heldCount = 0;
     const int volume = paramIndex(GlobalParam::Volume);
     for (int m = 0; m < v.slotModCount; ++m) {
         const SlotMod &mod = v.slotMods[m];
-        if ((mod.index < kFxBase || mod.index >= kShapeBase) && mod.index != volume)
+        if ((mod.index < kFxBase || mod.index >= kShapeBase) && mod.index != volume && !isSeqFeel(mod.index))
             continue;
         const int source = mod.slot / kSlots;
         if (source < kMaxSources && runsLfo(sourceType(params[paramIndex(source, SourceParam::Type)])))
+            continue;
+        // The voice's operators have stopped: nothing of a moment of their wave stays held, as a source or an aux.
+        if (isOpSource(source) ||
+            isOpSource(slotAux([&params](int i) { return params[i]; }, source, mod.slot % kSlots)))
             continue;
         fxTail_.held[fxTail_.heldCount++] = mod;
     }
@@ -928,30 +1496,41 @@ int Synth::fxTailBlock(const ParamValues &params, uint32_t frames) {
     for (int s = 0; s < kMaxSources; ++s) {
         if (!runsLfo(sourceType(params[paramIndex(s, SourceParam::Type)])) || params[sourceEnabledIndex(s)] < 0.5)
             continue;
-        // A free or anchored LFO goes on along its shared clock, as a voice's would; another from where it stood.
+        // A free or anchored LFO goes on along its shared clock, as a voice's would; another from where it stood. A
+        // Curve in Sustain was let go with its voice, and goes on to its curve's end.
         Lfo &lfo = fxTail_.lfos[s];
         const bool free = lfoShared(get, s);
+        const LfoLoop loop = lfoLoop(get, s);
         if (free)
             lfo = freeLfos_[s];
-        const double value = lfoOutput(get, params, s, lfo);
+        else if (!lfoSustain(get, s))
+            lfo.left = false;
+        else if (!lfo.left)
+            leaveLoop(params, s, lfo, fxTail_.curveReleases[s], loop);
+        const double curve = lfoOutput(get, params, s, lfo);
+        double value = lfo.left ? std::clamp(curve + leftOffset(lfo, fxTail_.curveReleases[s]), -1.0, 1.0) : curve;
+        // A Curve's Slew goes on from where the voice's stood, as it would have in the voice.
+        if (sourceType(params[paramIndex(s, SourceParam::Type)]) == SourceType::Curve)
+            value = curveSlew(fxTail_.follow[s], value, get(paramIndex(s, SourceParam::CurveSlew)), false, frames);
         const bool bipolar = sourceBipolar(get, s);
         fxTail_.auxOut[s] = 0.5 * (value + 1.0);
         const double swing = bipolar ? 0.5 * value : 0.5 * (value + 1.0);
         for (int k = 0; k < sharedSlotCount_[s]; ++k) {
             const SharedSlot &slot = sharedSlots_[s][k];
-            if ((slot.target < kFxBase || slot.target >= kShapeBase) && slot.target != volume)
+            if ((slot.target < kFxBase || slot.target >= kShapeBase) && slot.target != volume && !isSeqFeel(slot.target))
                 continue;
             const double amount = hostValue(params, slotAmountIndex(s, slot.slot));
             if (amount == 0.0)
                 continue;
-            const double scale = slot.voiceAux >= 0 ? slot.scale * fxTail_.auxOut[slot.voiceAux] : slot.scale;
+            const double scale =
+                slot.voiceAux >= 0 ? slot.scale * auxScale(slot.auxDepth, fxTail_.auxOut[slot.voiceAux]) : slot.scale;
             fxTailMods_[count++] = {slot.target, slotCurveValue(swing, slot.curve, bipolar) * amount * scale * slot.range,
                                     s * kSlots + slot.slot};
             fxTail_.lfoMask |= 1u << s;
         }
         if (!free)
-            advanceLfo(lfo, lfoHz(get, s, tempo_), frames, fxTail_.rng,
-                       get(paramIndex(s, SourceParam::OneShot)) >= 0.5, get(paramIndex(s, SourceParam::RandomChaos)));
+            advanceLfo(lfo, lfoHz(get, s, tempo_), frames, fxTail_.rng, lfoOneShot(get, s),
+                       get(paramIndex(s, SourceParam::RandomChaos)), loop, &fxTail_.curveReleases[s]);
     }
     return count;
 }
@@ -979,30 +1558,34 @@ void Synth::runSharedLfos(const ParamValues &params, const Voice *newest, uint32
             continue;
         Lfo &lfo = freeLfos_[s];
         const double chaos = shared(paramIndex(s, SourceParam::RandomChaos));
+        const LfoLoop loop = lfoLoop(shared, s); // a Curve's cycles only its loop region
+        // A global one, as a note starts: at its Phase again (Random its next step), for every voice.
+        if (globalRestart_ && lfoGlobal(shared, s)) {
+            if (lfoShape(shared, s) == LfoShape::Random) {
+                lfo.held = randomStep(lfo.from, chaos, freeRng_);
+                lfo.phase = 0.0;
+            } else {
+                const double start = shared(paramIndex(s, SourceParam::Phase));
+                lfo.phase = start - std::floor(start);
+            }
+        }
         if (!playing_ || !lfoAnchored(shared, s)) {
             if (frames > 0)
-                advanceLfo(lfo, lfoHz(shared, s, tempo_), frames, freeRng_, false, chaos);
+                advanceLfo(lfo, lfoHz(shared, s, tempo_), frames, freeRng_, false, chaos, loop);
             continue;
         }
         // The cycles it has run since the song's start: synced, a note value's beats each, else at its rate. Its
-        // Phase is where it stood at the start; Random takes none, as with notes.
+        // Phase is where it stood at the start. A random one is never anchored (see lfoAnchored()).
         const double seconds = end / sampleRate_;
         const double cycles =
             shared(paramIndex(s, SourceParam::Sync)) >= 0.5
                 ? (songBeats_ + seconds * tempo_ / 60.0) /
-                      divisionBeats(static_cast<int>(std::lround(shared(paramIndex(s, SourceParam::Division)))))
+                      divisionBeats(static_cast<int>(roundFast(shared(paramIndex(s, SourceParam::Division)))))
                 : (songSeconds_ + seconds) * sweepRateHz(shared(paramIndex(s, SourceParam::Rate)));
-        const bool random = lfoShape(shared, s) == LfoShape::Random;
-        const double at = cycles + (random ? 0.0 : shared(paramIndex(s, SourceParam::Phase)));
-        const double cycle = std::floor(at);
         lfo.hz = lfoHz(shared, s, tempo_);
-        lfo.phase = at - cycle;
-        if (cycle != lfo.cycle) { // Random takes a new value each cycle
-            lfo.cycle = cycle;
-            lfo.from = lfo.held;
-            lfo.held = randomStep(lfo.held, chaos, freeRng_);
-        }
+        lfo.phase = anchoredPhase(cycles, shared(paramIndex(s, SourceParam::Phase)), loop);
     }
+    globalRestart_ = false;
 }
 
 void Synth::meterOutput(const float *left, const float *right, uint32_t frames) {
@@ -1079,7 +1662,7 @@ void Synth::captureOutput(const float *left, const float *right, uint32_t frames
         for (;;) {
             while (s.next < kOutScopeBins && place(s.next) <= to) {
                 const double at = std::clamp((place(s.next) - from) / inc, 0.0, 1.0);
-                const auto &weights = kOutScopeKernel[static_cast<int>(std::lround(at * kOutScopeRows))];
+                const auto &weights = kOutScopeKernel[static_cast<int>(roundFast(at * kOutScopeRows))];
                 float value = 0.0f;
                 for (int k = 0; k < kOutScopeTaps; ++k) // oldest first
                     value += weights[k] * s.history[(s.newest + 1 + k) % kOutScopeTaps];
@@ -1230,6 +1813,15 @@ void Synth::telemetry(Telemetry &out) const {
     // thread about 60 times a second while the editor is open) and copy it.
     static_assert(std::is_trivially_destructible_v<Telemetry>);
     std::construct_at(&out);
+    out.seqPosition = seq_.position();
+    out.seqPattern = seq_.pattern();
+    out.seqPreview = seq_.previewing();
+    out.seqKeys = seq_.soundingPitches();
+    out.seqWheel = static_cast<float>(seqWheel_);
+    for (int m = 0; m < kMacros; ++m)
+        out.seqMacro[m] = static_cast<float>(seqMacroAdded_[m]);
+    for (int k = 0; k < kSeqFeelCount; ++k)
+        out.seqFeel[k] = static_cast<float>(seqFeel_[k]);
     if (scope_.op >= 0 && scope_.live) {
         // A slow span (or the first one, before it is whole) shows as it fills; a quicker one a whole span at a time,
         // blending into the next (see kScopeBlendSpan).
@@ -1251,24 +1843,30 @@ void Synth::telemetry(Telemetry &out) const {
     const int pitchBend = paramIndex(GlobalParam::PitchBend);
     out.bendSet = static_cast<float>(bendSet_);
     out.bend = static_cast<float>(std::clamp(
-        bend_ + std::clamp(bendSet_ + globalMod_[pitchBend], table_[pitchBend].min, table_[pitchBend].max), -1.0, 1.0));
+        bend_ + seqBend_ + std::clamp(bendSet_ + globalMod_[pitchBend], table_[pitchBend].min, table_[pitchBend].max),
+        -1.0, 1.0));
     out.clipHold = static_cast<float>(clipHold_);
     if (analyzing_)
         outScope_.blend.show(outScope_.frame, kOutScopeBins, out.outScope);
+    // The keys played: the host's and the editor's keyboard's, those the sequencer takes as keys among them; not the
+    // sequencer's own notes, nor those the editor plays to be heard.
     for (const HeldNote &held : held_)
-        out.keys[held.note.key / 32] |= 1u << (held.note.key % 32);
+        if (held.note.port != kSeqPort && held.note.port != kAuditionPort)
+            out.keys[held.note.key / 32] |= 1u << (held.note.key % 32);
+    for (int i = 0; i < keysTakenCount_; ++i)
+        out.keys[keysTaken_[i].key / 32] |= 1u << (keysTaken_[i].key % 32);
     for (int slot = 0; slot < kFxSlots; ++slot) { // effects keep working on echoes after the voices end
         for (int band = 0; band < kMcBands; ++band) {
-            out.fxReduction[slot][band] = effects_.reduction(slot, band);
-            out.fxBandLevel[slot][band] = effects_.bandLevel(slot, band);
-            out.fxBandGain[slot][band] = effects_.bandGain(slot, band);
+            out.fxReduction[slot][band] = effects_->reduction(slot, band);
+            out.fxBandLevel[slot][band] = effects_->bandLevel(slot, band);
+            out.fxBandGain[slot][band] = effects_->bandGain(slot, band);
         }
         for (int band = 0; band < kSpectrumBands; ++band)
-            out.fxSpectrum[slot][band] = effects_.spectrum(slot, band);
-        out.fxPhases[slot] = effects_.sweepPhase(slot);
+            out.fxSpectrum[slot][band] = effects_->spectrum(slot, band);
+        out.fxPhases[slot] = effects_->sweepPhase(slot);
     }
     for (int port = 0; port < kFxPorts; ++port)
-        out.fxPortLevels[port] = effects_.portLevel(port);
+        out.fxPortLevels[port] = effects_->portLevel(port);
     for (int f = 0; f < kFilters; ++f) // and so do the filters' analyzers, as the filters ring out
         out.filterSpectrum[f] = filterAnalyzed_[f].bands;
     const Voice *newest = nullptr;
@@ -1301,6 +1899,9 @@ void Synth::telemetry(Telemetry &out) const {
                 out.lfoRates[s] = static_cast<float>(lfo.hz);
                 out.lfoFrom[s] = static_cast<float>(lfo.from);
                 out.lfoTo[s] = static_cast<float>(lfo.held);
+                out.lfoOffsets[s] = static_cast<float>(leftOffset(lfo, fxTail_.curveReleases[s]));
+                if (lfo.left)
+                    out.lfoLeft |= 1u << s;
             }
             for (int m = 0; m < fxTailModCount_; ++m) {
                 const SlotMod &mod = fxTailMods_[m];
@@ -1322,7 +1923,8 @@ void Synth::telemetry(Telemetry &out) const {
                 static_cast<float>(mod.offset / (table_[mod.index].max - table_[mod.index].min));
     }
     for (int i = 0; i < macroTargetCount_; ++i) // what the macros add, once for each target they share
-        if (std::find(macroTargets_.begin(), macroTargets_.begin() + i, macroTargets_[i]) == macroTargets_.begin() + i)
+        if (macroTargets_[i] < kModulatedCount && // the sequencer's have seqFeel
+            std::find(macroTargets_.begin(), macroTargets_.begin() + i, macroTargets_[i]) == macroTargets_.begin() + i)
             out.modOffset[macroTargets_[i]] += static_cast<float>(macroMod_[macroTargets_[i]]);
     for (int s = 0; s < kMaxSources; ++s) {
         out.sources[s] = static_cast<float>(newest->sourceValues[s]);
@@ -1330,12 +1932,19 @@ void Synth::telemetry(Telemetry &out) const {
         out.lfoRates[s] = static_cast<float>(newest->lfos[s].hz);
         out.lfoFrom[s] = static_cast<float>(newest->lfos[s].from);
         out.lfoTo[s] = static_cast<float>(newest->lfos[s].held);
+        out.lfoOffsets[s] = static_cast<float>(leftOffset(newest->lfos[s], newest->curveReleases[s]));
+        if (newest->lfos[s].left)
+            out.lfoLeft |= 1u << s;
         out.envPos[s] = static_cast<float>(newest->modEnvs[s].position(newest->modEnvRates[s].last()));
     }
     for (int i = 0; i < kOps; ++i) {
-        out.opLevels[i] = static_cast<float>(newest->ops[i].env.level());
+        // Keyboard scaling's level on it too, as it is heard (held to full level, as the envelope is).
+        out.opLevels[i] = static_cast<float>(std::min(newest->ops[i].env.level() * newest->keyNow[i], 1.0));
         out.opEnvLevels[i] = static_cast<float>(newest->ops[i].env.level());
         out.opEnvPos[i] = static_cast<float>(newest->ops[i].env.position(newest->ops[i].rates.last()));
+        out.opEnvPhase[i] = newest->ops[i].env.following()        ? static_cast<float>(newest->drawn[i].phase())
+                            : newest->ops[i].env.followingRates() ? static_cast<float>(newest->rateEnvs[i].progress())
+                                                                  : -1.0f;
     }
     out.notePitch = static_cast<float>(newest->pitch);
     out.noteVelocity = static_cast<float>(newest->velocity);
@@ -1414,7 +2023,46 @@ void Synth::endVoice(Voice &v) {
     reportEnded(v.note);
 }
 
+// With MPE off, every note asks with a channel and with MPE on none does: MTS-ESP's client keeps whether the last note
+// it filtered had a channel and picks the table it retunes the next by that, so a note asked with none between two on
+// channel 2 would put a held one there on the master's table for every channel. The sequencer's and the editor's own
+// notes, and a host's note on no channel, ask on the first channel, the one their NoteRef is on.
+int Synth::tuningChannel(const NoteRef &note) const {
+    if (mpe_)
+        return -1;
+    return note.channel >= 0 && note.channel <= 15 ? note.channel : 0;
+}
+
+// The tuning set where it overrides the patch's (an MTS-ESP master) or the patch has none; else the patch's own.
+double Synth::retuneOf(const NoteRef &note) const {
+    if (note.key < 0 || note.key > 127)
+        return 0.0;
+    double retune = 0.0;
+    if (tuning_ && (!patchTuning_.on || tuning_->overrides()))
+        retune = tuning_->retune(note.key, tuningChannel(note));
+    else if (patchTuning_.on)
+        retune = patchTuning_.retune[note.key];
+    // Held to the keys' range and more, whatever a master sends: a pitch that isn't a number would end in silence.
+    return std::isfinite(retune) ? std::clamp(retune, -128.0, 128.0) : 0.0;
+}
+
+FMVIBE_NOINLINE void Synth::retuneVoice(Voice &v) const {
+    const double retune = retuneOf(v.note);
+    v.glide += retune - v.retune;
+    v.retune = retune;
+}
+
+bool Synth::unmapped(const NoteRef &note) const {
+    if (note.key < 0 || note.key > 127)
+        return false;
+    if (tuning_ && (!patchTuning_.on || tuning_->overrides()))
+        return tuning_->unmapped(note.key, tuningChannel(note));
+    return patchTuning_.on && patchTuning_.unmapped[note.key];
+}
+
 void Synth::reportEnded(const NoteRef &note) {
+    if (note.port == kSeqPort || note.port == kAuditionPort) // the sequencer's own, or the editor's: no host waits
+        return;
     if (std::find(ended_.begin(), ended_.end(), note) == ended_.end() && ended_.size() < ended_.capacity())
         ended_.push_back(note); // capacity was reserved in prepare(), so this never allocates
 }
@@ -1437,30 +2085,713 @@ void Synth::clearVoiceMods(Voice &v) {
 
 void Synth::shareSlots(const ParamValues &params) {
     auto get = [&params](int i) { return params[i]; };
+    opSourceMask_ = 0;
+    fxFmTargets_ = 0;
     for (int source = 0; source < kAllSources; ++source) {
         int count = 0;
         for (int s = 0; s < kSlots; ++s) {
             const int target = slotTarget(params[slotTargetIndex(source, s)]);
             if (target < 0 || params[slotBypassIndex(source, s)] >= 0.5)
                 continue;
+            if (isOpSource(source))
+                opSourceMask_ |= 1u << (source - kOpSource);
+            if (const int aux = slotAux(get, source, s); isOpSource(aux))
+                opSourceMask_ |= 1u << (aux - kOpSource);
             SharedSlot &slot = sharedSlots_[source][count++];
             slot.slot = s;
             slot.target = target;
             slot.curve = hostValue(params, slotCurveIndex(source, s));
             slot.scale = hostValue(params, slotScaleIndex(source, s));
             slot.voiceAux = -1;
+            slot.auxDepth = hostValue(params, slotAuxDepthIndex(source, s));
             if (const int aux = slotAux(get, source, s); aux >= 0) {
                 if (runsPerVoice(aux) || voiceMovedMacro(aux)) // a macro the voice's sources move, as the voice has it
                     slot.voiceAux = aux;
                 else
-                    slot.scale *= macroKnobs_[knobOf(aux)];
+                    slot.scale *= auxScale(slot.auxDepth, macroKnobs_[knobOf(aux)]);
             }
             slot.range = table_[target].max - table_[target].min;
             slot.depth = hostValue(params, slotAmountIndex(source, s));
+            slot.fmFilter = slot.fmFx = -1;
+            if (isOpSource(source)) {
+                for (int f = 0; f < kFilters; ++f)
+                    if (target == paramIndex(f, FilterParam::Cutoff))
+                        slot.fmFilter = f;
+                if (fxSlotOf(target) >= 0 && fxFieldOf(target) == FxParam::FilterCutoff) {
+                    slot.fmFx = fxSlotOf(target);
+                    fxFmTargets_ |= 1u << slot.fmFx;
+                }
+            }
         }
         sharedSlotCount_[source] = count;
     }
     sharedSlotsReady_ = true;
+}
+
+// Whether a slot an operator aims at holds a filter effect that follows filter FM (see runOpSources()): read every
+// control block, since an effect's type or filter type changing leaves the shared slots as they are.
+bool Synth::fxFmWantedNow(const ParamValues &params) const {
+    for (uint32_t slots = fxFmTargets_; slots != 0; slots &= slots - 1) {
+        const int slot = std::countr_zero(slots);
+        if (fxType(params[paramIndex(slot, FxParam::Type)]) == FxType::Filter &&
+            followsCutoffFm(params[paramIndex(slot, FxParam::FilterType)]))
+            return true;
+    }
+    return false;
+}
+
+// Kept out of renderBlock(), which patches without an operator as a source run as they did.
+FMVIBE_NOINLINE void Synth::runOpSources(Voice &v, const ParamValues &params) {
+    voiceFmCount_ = 0;
+    audioModCount_ = 0;
+    audioLaneCount_ = 0;
+    audioFilterMask_ = 0; // startAudioMods() sets it, and runs only for a voice with lanes: not the last voice's
+    for (int op = 0; op < kOps; ++op) {
+        if (!(opSourceMask_ >> op & 1u))
+            continue;
+        const int source = kOpSource + op;
+        v.auxOut[source] = v.opLevel[op];
+        if (params[paramIndex(op, OpParam::Enabled)] < 0.5)
+            continue; // switched off, it stands still and modulates nothing
+        const bool bipolar = params[paramIndex(op, OpSourceParam::Bipolar)] >= 0.5;
+        const double swing = bipolar ? 0.5 * v.opMean[op] : v.opLevel[op];
+        for (int k = 0; k < sharedSlotCount_[source]; ++k) {
+            const SharedSlot &slot = sharedSlots_[source][k];
+            if (slot.depth == 0.0)
+                continue;
+            const double scale =
+                slot.voiceAux >= 0 ? slot.scale * auxScale(slot.auxDepth, v.auxOut[slot.voiceAux]) : slot.scale;
+            // On a filter's Cutoff, it moves the filter sample by sample instead (see moveCutoffs(), runFxCutoffFm()).
+            const CutoffFm fm{slot.fmFilter >= 0 ? slot.fmFilter : slot.fmFx, op,
+                              slot.depth * scale * slot.range * kCutoffOctaves, slot.curve, bipolar};
+            if (slot.fmFilter >= 0 && followsCutoffFm(params[paramIndex(slot.fmFilter, FilterParam::Type)])) {
+                voiceFm_[voiceFmCount_++] = fm;
+                continue;
+            }
+            if (slot.fmFx >= 0 && fxType(params[paramIndex(slot.fmFx, FxParam::Type)]) == FxType::Filter &&
+                followsCutoffFm(params[paramIndex(slot.fmFx, FxParam::FilterType)])) {
+                if (&v == fxFmVoice_) {
+                    fxFm_[fxFmCount_++] = fm;
+                    fxFmOps_ |= 1u << op;
+                }
+                continue;
+            }
+            const double offset = slotCurveValue(swing, slot.curve, bipolar) * slot.depth * scale * slot.range;
+            // On a param the voice plays by, every sample (see AudioKind); the editor shows it as of the last block.
+            if (slot.target < kVoiceParamCount && audioTargets_[slot.target].kind != AudioKind::None) {
+                audioMods_[audioModCount_++] = {op, audioLane(slot.target), slot.depth * scale * slot.range, slot.curve,
+                                                bipolar};
+                v.slotMods[v.slotModCount++] = {slot.target, offset, source * kSlots + slot.slot, true};
+                continue;
+            }
+            v.slotMods[v.slotModCount++] = {slot.target, offset, source * kSlots + slot.slot};
+        }
+    }
+}
+
+namespace {
+
+// What an operator that moves something every sample swings it by, as it plays: bipolar, half its output either way;
+// unipolar, from nothing up to as far as its envelope has risen (see runOpSources()). Through its slot's curve.
+double opSwing(double out, double env, bool bipolar, double curve) {
+    const double swing = bipolar ? 0.5 * std::clamp(out, -1.0, 1.0) : std::clamp(0.5 * (out + env), 0.0, 1.0);
+    return curve != 0.0 ? slotCurveValue(swing, curve, bipolar) : swing;
+}
+
+} // namespace
+
+double Synth::cutoffFmOctaves(const CutoffFm &fm, double out, double env) {
+    return opSwing(out, env, fm.bipolar, fm.curve) * fm.octaves;
+}
+
+FMVIBE_NOINLINE bool Synth::startCutoffFm(std::array<const FilterSettings *, kFilters> &filter) {
+    voiceFmBase_.fill(nullptr);
+    bool any = false;
+    for (int k = 0; k < voiceFmCount_; ++k) {
+        const int f = voiceFm_[k].place;
+        if (!filter[f] || voiceFmBase_[f])
+            continue;
+        // From its settings as they stand: those audioSample() works out every sample, for a filter it moves.
+        voiceFmBase_[f] = audioFilterMask_ >> f & 1u ? &audioRun_.filterNow[f] : filter[f];
+        voiceFmNow_[f] = *filter[f];
+        filter[f] = &voiceFmNow_[f];
+        any = true;
+    }
+    return any;
+}
+
+FMVIBE_NOINLINE void Synth::moveCutoffs(const Voice &v, uint32_t sample) {
+    std::array<double, kFilters> octaves{};
+    for (int k = 0; k < voiceFmCount_; ++k) {
+        const CutoffFm &fm = voiceFm_[k];
+        const Operator &op = v.ops[fm.op];
+        octaves[fm.place] += cutoffFmOctaves(fm, op.out, op.env.level());
+    }
+    for (int f = 0; f < kFilters; ++f) {
+        const FilterSettings *base = voiceFmBase_[f];
+        // The diode's stages take a system solved anew: every other sample is enough at the voices' oversampling.
+        if (base && (base->type != FilterType::Diode || (sample & 1u) == 0)) {
+            if (audioFilterMask_ >> f & 1u) // its settings worked out anew this sample, all of them
+                voiceFmNow_[f] = *base;
+            modulateCutoff(voiceFmNow_[f], *base, std::exp2(octaves[f]), voiceFmRange_);
+        }
+    }
+}
+
+void Synth::runFxCutoffFm(uint32_t frames) {
+    const uint64_t voice = fxFmVoice_ ? fxFmVoice_->order + 1 : 0;
+    const bool changed = voice != fxFmOrder_;
+    fxFmOrder_ = voice;
+    fxFmLive_ = false;
+    for (int slot = 0; slot < kFxSlots; ++slot) {
+        FxCutoffFm &out = fxCutoffFm_[slot];
+        bool listed = false;
+        for (int k = 0; k < fxFmCount_ && !listed; ++k)
+            listed = fxFm_[k].place == slot;
+        if (!listed && !out.on)
+            continue;
+        std::array<double, kFxFmBlock> octaves{};
+        for (int k = 0; k < fxFmCount_; ++k) {
+            const CutoffFm &fm = fxFm_[k];
+            if (fm.place != slot)
+                continue;
+            for (uint32_t s = 0; s < frames; ++s)
+                octaves[s] += cutoffFmOctaves(fm, fxOpOut_[fm.op][s] / oversampling_, fxOpEnv_[fm.op]);
+        }
+        // Another voice, or the modulation coming or going: from where the cutoff was, over a few milliseconds.
+        if (changed || listed != out.listed || !out.on)
+            out.jump = out.last - octaves[0];
+        out.listed = listed;
+        float most = 0.0f;
+        for (uint32_t s = 0; s < frames; ++s) {
+            out.last = octaves[s] + out.jump;
+            out.jump *= fxFmDecay_;
+            // As late as the voices' sound coming down to the host's rate.
+            out.line[out.linePos] = static_cast<float>(out.last);
+            const int read = out.linePos - fxFmDelay_;
+            out.octaves[s] = out.line[read < 0 ? read + kFxFmDelay : read];
+            out.linePos = out.linePos + 1 == kFxFmDelay ? 0 : out.linePos + 1;
+            most = std::max(most, std::abs(out.octaves[s]));
+        }
+        out.on = listed || most > 1e-5f || std::abs(out.jump) > 1e-5;
+        fxFmLive_ = fxFmLive_ || out.on;
+        effects_->setCutoffFm(slot, out.on ? out.octaves.data() : nullptr);
+    }
+}
+
+FMVIBE_NOINLINE void Synth::finishOpSources(Voice &v, const std::array<bool, kOps> &opOn, uint32_t frames) {
+    for (int op = 0; op < kOps; ++op) {
+        if (&v == fxFmVoice_)
+            fxOpEnv_[op] = opOn[op] ? v.ops[op].env.level() : 0.0;
+        // Unison's copies can sum past full scale; a source puts out -1..1.
+        const double mean = opOn[op] && frames > 0 ? std::clamp(v.opSum[op] / frames, -1.0, 1.0) : 0.0;
+        v.opSum[op] = 0.0;
+        v.opMean[op] = mean;
+        // From nothing to the envelope's level as the wave swings, so that silence is 0, as an LFO's lowest point is.
+        v.opLevel[op] = opOn[op] ? std::clamp(0.5 * (mean + v.ops[op].env.level()), 0.0, 1.0) : 0.0;
+    }
+}
+
+namespace {
+
+// An operator's Pan or the voice's as its left and right gains, equal-power and unity at the center.
+double panLeft(double pan) {
+    return std::numbers::sqrt2 * std::cos((std::clamp(pan, -1.0, 1.0) + 1.0) * std::numbers::pi / 4.0);
+}
+double panRight(double pan) {
+    return std::numbers::sqrt2 * std::sin((std::clamp(pan, -1.0, 1.0) + 1.0) * std::numbers::pi / 4.0);
+}
+
+} // namespace
+
+FMVIBE_NOINLINE bool Synth::startAudioMods(Voice &v, const double *p, double pitch, const Levels &target,
+                                           const AudioBlock &b) {
+    AudioRun &run = audioRun_;
+    run.p = p;
+    run.pitch = pitch;
+    run.gain = kVoiceLevel * v.exprGain;
+    run.exprPan = v.exprPan;
+    run.rates = b.rates.data();
+    run.noiseCoefs = b.noiseCoefs.data();
+    run.noiseMid = b.noiseMid.data();
+    run.noiseSide = b.noiseSide.data();
+    run.copyGains = b.copyGains.data();
+    run.copies = b.copies.data();
+    run.opOn = b.opOn.data();
+    run.noise = b.noise.data();
+    run.filter = nullptr;
+    run.pitchFilters = run.fmFilters = 0;
+    run.savedCount = 0;
+    audioReach_ = {};
+    audioFmReach_ = 0.0;
+    const std::span<double> reach = values(audioReach_);
+    for (int i = 0; i < kOps; ++i) {
+        run.fixed[i] = p[paramIndex(i, OpParam::Fixed)] >= 0.5;
+        run.modes[i] = unisonModesOf(p, i, v.order);
+        run.monoGain[i] = b.opOn[i] ? b.monoGain[i] : 1.0;
+    }
+    // Each lane's value before the operators: as set with the voice's host and other slots' modulation, unclamped.
+    for (int l = 0; l < audioLaneCount_; ++l) {
+        AudioLane &lane = audioLanes_[l];
+        const int t = lane.target;
+        lane.base = voiceBase_[t] + v.mod[t];
+        for (int m = 0; m < v.slotModCount; ++m)
+            if (v.slotMods[m].index == t && !v.slotMods[m].shown)
+                lane.base += v.slotMods[m].offset;
+        lane.set = p[t];
+        lane.lo = paramMin_[t];
+        lane.hi = paramMax_[t];
+        lane.down = lane.up = 0.0;
+    }
+    for (int m = 0; m < audioModCount_; ++m) {
+        const AudioMod &mod = audioMods_[m];
+        AudioLane &lane = audioLanes_[mod.lane];
+        const double low = mod.scale * (mod.bipolar ? -0.5 : 0.0), high = mod.scale * (mod.bipolar ? 0.5 : 1.0);
+        lane.down += std::min({0.0, low, high});
+        lane.up += std::max({0.0, low, high});
+    }
+    auto routeFrom = [&](int node) {
+        return node < kOps            ? b.opOn[node]
+               : node < kOps + kFilters ? b.filterEnabled[node - kOps]
+                                        : b.shaperEnabled[node - kOps - kFilters];
+    };
+    auto pitchedOp = [&](int i) { return b.opOn[i] && !b.noise[i]; };
+    std::array<double, kOps> pitchReach;
+    pitchReach.fill(1.0);
+    std::array<bool, kOps> panned{}, spread{};
+    bool any = false;
+    for (int l = 0; l < audioLaneCount_; ++l) {
+        AudioLane &lane = audioLanes_[l];
+        const AudioTarget &at = lane.at;
+        const double low = std::clamp(lane.base + lane.down, lane.lo, lane.hi);
+        const double high = std::clamp(lane.base + lane.up, lane.lo, lane.hi);
+        const int a = at.a;
+        bool live = true;
+        switch (at.kind) {
+        case AudioKind::Level: {
+            const bool tail = v.tail;
+            switch (at.gate) {
+            case AudioGate::None:
+                break;
+            case AudioGate::Op:
+                live = b.opOn[a];
+                break;
+            case AudioGate::OpFilter:
+                live = b.opOn[a] && b.filterEnabled[at.b];
+                break;
+            case AudioGate::OpShaper:
+                live = b.opOn[a] && b.shaperEnabled[at.b];
+                break;
+            case AudioGate::Shaper:
+                live = b.shaperEnabled[a];
+                break;
+            case AudioGate::FilterFilter:
+                live = b.filterEnabled[a] && b.filterEnabled[at.b] && (at.b > a || !tail);
+                break;
+            case AudioGate::FilterShaper:
+                live = b.filterEnabled[a] && b.shaperEnabled[at.b] && !tail;
+                break;
+            case AudioGate::ShaperShaper:
+                live = b.shaperEnabled[a] && b.shaperEnabled[at.b] && !tail;
+                break;
+            case AudioGate::ShaperFilter:
+                live = b.shaperEnabled[a] && b.filterEnabled[at.b];
+                break;
+            }
+            if (live)
+                reach[at.field] = std::max(std::abs(low), std::abs(high));
+            break;
+        }
+        case AudioKind::Route: {
+            live = routeFrom(a) && b.opOn[at.b];
+            const RouteMode mode = routeModes_[a][at.b];
+            const double index = a == at.b ? kMaxFeedback : kMaxIndex;
+            lane.from = routeLevel(mode, lane.set, index);
+            if (live)
+                reach[at.field] =
+                    std::max(std::abs(routeLevel(mode, low, index)), std::abs(routeLevel(mode, high, index)));
+            break;
+        }
+        case AudioKind::OpPan:
+            live = b.opOn[a];
+            lane.from = panLeft(lane.set);
+            lane.fromR = panRight(lane.set);
+            panned[a] = live;
+            break;
+        case AudioKind::OpPhase:
+            live = pitchedOp(a);
+            if (live)
+                b.warped[a] = true; // the loop that reads its wave where its Phase has moved it
+            break;
+        case AudioKind::OpRatio:
+            live = pitchedOp(a) && !run.fixed[a];
+            lane.from = ratioFromNorm(std::clamp(lane.set, 0.0, kRatioModNorm));
+            if (live)
+                pitchReach[a] *= ratioFromNorm(std::clamp(high, 0.0, kRatioModNorm)) / lane.from;
+            break;
+        case AudioKind::OpTranspose: // a fixed operator's too
+            live = pitchedOp(a);
+            if (live)
+                pitchReach[a] *= std::exp2((high - lane.set) / 12.0);
+            break;
+        case AudioKind::OpDetune:
+            live = pitchedOp(a);
+            if (live)
+                pitchReach[a] *= std::exp2((high - lane.set) / 1200.0);
+            break;
+        case AudioKind::OpFixedFreq:
+            live = pitchedOp(a) && run.fixed[a];
+            lane.from = fixedFreqFromNorm(lane.set);
+            if (live)
+                pitchReach[a] *= fixedFreqFromNorm(high) / lane.from;
+            break;
+        case AudioKind::GlobalPitch:
+            for (int i = 0; i < kOps; ++i)
+                if (pitchedOp(i) && !run.fixed[i])
+                    pitchReach[i] *= std::exp2(std::max(high - lane.set, 0.0) / 12.0);
+            for (int f = 0; f < kFilters; ++f) // a key-tracked filter follows it, every sample
+                if (b.filterEnabled[f] && p[paramIndex(f, FilterParam::KeyTrack)] != 0.0) {
+                    run.pitchFilters |= 1u << f;
+                    audioFilterMask_ |= 1u << f;
+                }
+            break;
+        case AudioKind::UnisonDetune:
+            live = pitchedOp(a) && b.copies[a] > 1;
+            if (live) {
+                run.shares[a] = unisonDetunes(a, b.copies[a], run.modes[a]);
+                lane.from = unisonDetuneCents(lane.set);
+                pitchReach[a] *= std::exp2(std::max(unisonDetuneCents(high) - lane.from, 0.0) / 1200.0);
+            }
+            break;
+        case AudioKind::UnisonSpread:
+        case AudioKind::UnisonBlend:
+            live = b.opOn[a] && (at.kind == AudioKind::UnisonSpread ? b.copies[a] > 1 || b.noise[a]
+                                                                      : !b.noise[a] && b.copies[a] > 1);
+            if (live && !b.noise[a]) {
+                // Each copy's place, which the samples spread, and its weight, as the block has them.
+                const UnisonSpreadOut out = unisonSpread(b.copies[a], run.modes[a].curve, run.modes[a].pan,
+                                                         run.modes[a].blend, run.modes[a].seed, a);
+                run.copyPan[a] = out.pan;
+                run.copyWeight[a] = out.weight;
+            }
+            if (live && at.kind == AudioKind::UnisonBlend)
+                b.warped[a] = true; // the loop that weighs its copies
+            spread[a] = spread[a] || live;
+            break;
+        case AudioKind::WarpAmount: {
+            const Operator &op = v.ops[a];
+            live = pitchedOp(a) && op.warp != OpWarp::Off;
+            if (live) {
+                const double was = std::max(std::abs(op.warpNow), std::abs(lane.set));
+                const double most = std::min(std::max({was, std::abs(low), std::abs(high)}), 1.0);
+                pitchReach[a] *= std::max(warpSqueeze(op.warp, most) / warpSqueeze(op.warp, was), 1.0);
+            }
+            break;
+        }
+        case AudioKind::OpEnv:
+            live = b.opOn[a];
+            if (live) // a switched-off one's rates aren't worked out
+                run.baseRates[a] = b.rates[a];
+            break;
+        case AudioKind::NoiseSlope:
+            live = b.opOn[a] && b.noise[a];
+            if (live)
+                b.colored[a] = true;
+            break;
+        case AudioKind::Filter:
+            live = b.filterEnabled[a];
+            if (live)
+                audioFilterMask_ |= 1u << a;
+            break;
+        case AudioKind::Shaper:
+            live = b.shaperEnabled[a];
+            break;
+        case AudioKind::FmAmount:
+            audioFmReach_ = std::max(std::abs(low), std::abs(high));
+            break;
+        case AudioKind::GlobalPan:
+            lane.from = run.gain * panLeft(lane.set + run.exprPan);
+            lane.fromR = run.gain * panRight(lane.set + run.exprPan);
+            break;
+        case AudioKind::None:
+            live = false;
+            break;
+        }
+        lane.live = live;
+        any = any || live;
+    }
+    // The tables suit the highest the operators take each one's pitch.
+    for (int i = 0; i < kOps; ++i)
+        if (pitchReach[i] > 1.0) {
+            b.highestInc[i] = std::min(b.highestInc[i] * pitchReach[i], 0.5);
+            b.wave[i] = b.shapes[i] == OpWave::Custom ? customWaves_[i].table(b.highestInc[i])
+                                                       : waves_.table(b.shapes[i], b.highestInc[i]);
+        }
+    // The levels the routes are checked against, as far as the operators take each.
+    audioTo_ = target;
+    {
+        const std::span<double> to = values(audioTo_);
+        for (size_t k = 0; k < to.size(); ++k)
+            to[k] = std::max(to[k], reach[k]);
+    }
+    // An operator panned or spread, or with its Pan or spread moved, is stereo while it is heard, or the operators may
+    // make it heard.
+    for (int i = 0; i < kOps; ++i) {
+        if (!b.opOn[i])
+            continue;
+        const bool wide = panned[i] || spread[i] || p[paramIndex(i, OpParam::Pan)] != 0.0 ||
+                          v.levels.panL[i] != v.levels.panR[i] ||
+                          ((b.copies[i] > 1 || b.noise[i]) && p[paramIndex(i, OpParam::UnisonSpread)] > 0.0);
+        if (!wide)
+            continue;
+        double heard = std::max(target.out[i], audioReach_.out[i]);
+        for (int f = 0; f < kFilters; ++f)
+            heard = std::max({heard, target.send[i][f], audioReach_.send[i][f]});
+        for (int sh = 0; sh < kShapers; ++sh)
+            heard = std::max({heard, target.shaperSend[i][sh], audioReach_.shaperSend[i][sh]});
+        b.stereo = b.stereo || heard > 0.0;
+    }
+    return any;
+}
+
+FMVIBE_NOINLINE void Synth::audioSample(Voice &v, uint32_t sample) {
+    AudioRun &run = audioRun_;
+    const double *const p = run.p;
+    audioRestore(); // the last sample's, with what the ramps have moved them by since
+    auto save = [&run](double &at, double to) {
+        run.saved[run.savedCount++] = {&at, at, to};
+        at = to;
+    };
+    for (int l = 0; l < audioLaneCount_; ++l)
+        audioLanes_[l].acc = 0.0;
+    // What each operator puts out as it stands, before this sample: as a source does (see runOpSources()).
+    for (int m = 0; m < audioModCount_; ++m) {
+        const AudioMod &mod = audioMods_[m];
+        const Operator &o = v.ops[mod.op];
+        audioLanes_[mod.lane].acc += opSwing(o.out, o.env.level(), mod.bipolar, mod.curve) * mod.scale;
+    }
+    std::array<double, kOps> factor;
+    factor.fill(1.0);
+    std::array<double, kOps> detune{}, spreadTo{}, blendTo{};
+    std::array<std::array<double, 8>, kOps> env;
+    std::array<FilterInputs, kFilters> filterIn;
+    std::array<std::array<double, 3>, kShapers> shaperIn;
+    double global = 1.0;     // the voice's Pitch, as a factor
+    double pitchShift = 0.0; // and in semitones, which key tracking follows
+    uint32_t pitched = 0, detuned = 0, spreadMask = 0, blendMask = 0, envMask = 0, envTimes = 0, filterMask = 0,
+             shaperMask = 0;
+    // A filter's inputs where renderBlock()'s ramp has them at this sample (see kFilterInputSmooth), so what the
+    // control blocks move still glides; the operators move them from there.
+    auto seedFilter = [&](int f) {
+        if (filterMask >> f & 1u)
+            return;
+        const FilterInputs &from = run.filterFrom[f], &to = run.filterTo[f];
+        const double along = run.filterShare * std::min(1.0, (sample + 1.0) / run.frames);
+        filterIn[f] = to;
+        for (size_t i = 0; i < to.size(); ++i)
+            if (kFilterInputSmooth[i] && along < 1.0)
+                filterIn[f][i] = from[i] + (to[i] - from[i]) * along;
+        if (to[FilterIn::Pitch] == 0.0) // left out without key tracking, which an operator may bring in
+            filterIn[f][FilterIn::Pitch] = run.pitch;
+        filterMask |= 1u << f;
+    };
+    const std::span<double> level = values(v.levels);
+    for (int l = 0; l < audioLaneCount_; ++l) {
+        AudioLane &lane = audioLanes_[l];
+        if (!lane.live)
+            continue;
+        const double value = std::clamp(lane.base + lane.acc, lane.lo, lane.hi);
+        const int a = lane.at.a;
+        const uint32_t bit = 1u << std::max(a, 0);
+        switch (lane.at.kind) {
+        case AudioKind::Level:
+        case AudioKind::OpPhase:
+            save(level[lane.at.field], level[lane.at.field] + (value - lane.set));
+            break;
+        case AudioKind::Route: {
+            const double to = routeLevel(routeModes_[a][lane.at.b], value, a == lane.at.b ? kMaxFeedback : kMaxIndex);
+            save(level[lane.at.field], level[lane.at.field] + (to - lane.from));
+            break;
+        }
+        case AudioKind::OpPan:
+            save(v.levels.panL[a], v.levels.panL[a] + (panLeft(value) - lane.from));
+            save(v.levels.panR[a], v.levels.panR[a] + (panRight(value) - lane.fromR));
+            break;
+        case AudioKind::OpRatio:
+            factor[a] *= ratioFromNorm(std::clamp(value, 0.0, kRatioModNorm)) / lane.from;
+            pitched |= bit;
+            break;
+        case AudioKind::OpTranspose:
+            factor[a] *= std::exp2((value - lane.set) / 12.0);
+            pitched |= bit;
+            break;
+        case AudioKind::OpDetune:
+            factor[a] *= std::exp2((value - lane.set) / 1200.0);
+            pitched |= bit;
+            break;
+        case AudioKind::OpFixedFreq:
+            factor[a] *= fixedFreqFromNorm(value) / lane.from;
+            pitched |= bit;
+            break;
+        case AudioKind::GlobalPitch:
+            global *= std::exp2((value - lane.set) / 12.0);
+            pitchShift += value - lane.set;
+            break;
+        case AudioKind::UnisonDetune:
+            detune[a] = unisonDetuneCents(value) - lane.from;
+            detuned |= bit;
+            break;
+        case AudioKind::UnisonSpread:
+            spreadTo[a] = value;
+            spreadMask |= bit;
+            break;
+        case AudioKind::UnisonBlend:
+            blendTo[a] = value;
+            blendMask |= bit;
+            break;
+        case AudioKind::WarpAmount: {
+            Operator &op = v.ops[a];
+            save(op.warpNow, std::clamp(op.warpNow + (value - lane.set), -1.0, 1.0));
+            break;
+        }
+        case AudioKind::OpEnv:
+            if (!(envMask & bit)) {
+                env[a] = opEnvFields(p, a);
+                envMask |= bit;
+            }
+            env[a][lane.at.b] = value;
+            if (lane.at.b != 3)
+                envTimes |= bit;
+            break;
+        case AudioKind::NoiseSlope:
+            run.noiseCoefs[a] = noiseColor_.coefs(value);
+            break;
+        case AudioKind::Filter:
+            seedFilter(a);
+            filterIn[a][lane.at.b] += value - lane.set;
+            break;
+        case AudioKind::Shaper:
+            if (!(shaperMask & bit)) {
+                const ShaperParams fields = shaperParams(kFxSlots + a);
+                shaperIn[a] = {p[fields.drive], p[fields.output], p[fields.mix]};
+                shaperMask |= bit;
+            }
+            shaperIn[a][lane.at.b] = value;
+            break;
+        case AudioKind::FmAmount:
+            save(v.fmScale, v.fmScale + (value - lane.set));
+            break;
+        case AudioKind::GlobalPan:
+            save(v.gainL, v.gainL + (run.gain * panLeft(value + run.exprPan) - lane.from));
+            save(v.gainR, v.gainR + (run.gain * panRight(value + run.exprPan) - lane.fromR));
+            break;
+        case AudioKind::None: // never live (see startAudioMods()), listed for the switch's sake
+            break;
+        }
+    }
+    // The copies' increments, and the masters' of the synced, which follow the note and their copies' detune.
+    if (pitched != 0 || detuned != 0 || global != 1.0)
+        for (int i = 0; i < kOps; ++i) {
+            if (!run.opOn[i] || run.noise[i])
+                continue;
+            const bool spreads = detuned >> i & 1u;
+            const double by = factor[i] * (run.fixed[i] ? 1.0 : global);
+            Operator &op = v.ops[i];
+            if (by == 1.0 && !spreads && !(op.syncOn && global != 1.0))
+                continue;
+            for (int k = 0; k < run.copies[i]; ++k) {
+                const double copy = spreads ? std::exp2(run.shares[i][k] * detune[i] / 1200.0) : 1.0;
+                save(op.incNow[k], std::min(op.incNow[k] * by * copy, 0.5));
+                if (op.syncOn)
+                    save(op.syncIncNow[k], std::min(op.syncIncNow[k] * global * copy, 0.5));
+            }
+        }
+    // The copies' places and weights.
+    for (uint32_t ops = spreadMask | blendMask; ops != 0; ops &= ops - 1) {
+        const int i = std::countr_zero(ops);
+        const double width = spreadMask >> i & 1u ? spreadTo[i] : p[paramIndex(i, OpParam::UnisonSpread)];
+        if (run.noise[i]) {
+            run.noiseMid[i] = 1.0 / std::sqrt(1.0 + width * width);
+            run.noiseSide[i] = width * run.noiseMid[i];
+            continue;
+        }
+        const std::array<double, kMaxUnison> *pan = &run.copyPan[i], *weight = &run.copyWeight[i];
+        UnisonSpreadOut out;
+        if (blendMask >> i & 1u) {
+            out = unisonSpread(run.copies[i], run.modes[i].curve, run.modes[i].pan, std::clamp(blendTo[i], 0.0, 1.0),
+                               run.modes[i].seed, i);
+            pan = &out.pan;
+            weight = &out.weight;
+            for (int k = 0; k < run.copies[i]; ++k)
+                save(v.copyWeights[i][k], out.weight[k]);
+        }
+        run.gains[i] = copyGains(run.copies[i], *pan, *weight, width, run.monoGain[i]);
+        run.copyGains[i] = &run.gains[i];
+    }
+    for (uint32_t ops = envMask; ops != 0; ops &= ops - 1) {
+        const int i = std::countr_zero(ops);
+        const std::array<double, 8> &t = env[i];
+        if (envTimes >> i & 1u) {
+            run.rates[i] = envRatesOf(t, rate_);
+        } else {
+            run.rates[i] = run.baseRates[i];
+            run.rates[i].sustain = t[3];
+        }
+    }
+    // The filters' settings: the diode's every other sample, as filter FM's are. A key-tracked filter follows the
+    // voice's Pitch as the operators move it. Filter FM moves the cutoff from these, after the operators (see
+    // moveCutoffs()), as it does a filter's settings that hold still.
+    for (uint32_t fs = run.pitchFilters; fs != 0; fs &= fs - 1)
+        seedFilter(std::countr_zero(fs));
+    for (uint32_t fs = filterMask; fs != 0; fs &= fs - 1) {
+        const int f = std::countr_zero(fs);
+        if (!run.filter || !run.filter[f])
+            continue; // not running
+        FilterInputs &in = filterIn[f];
+        const FilterType type = filterTypeOf(in[FilterIn::Type]);
+        if (type == FilterType::Diode && (sample & 1u) != 0)
+            continue;
+        in[FilterIn::Pitch] += pitchShift;
+        if (v.tail && selfOscillates(type)) // held below self-oscillation, as renderBlock() holds it
+            in[FilterIn::Resonance] = std::min(in[FilterIn::Resonance], kTailResonance);
+        run.filterNow[f] = filterSettingsFrom(in, rate_);
+        if (!(run.fmFilters >> f & 1u))
+            run.filter[f] = &run.filterNow[f];
+    }
+    for (uint32_t shs = shaperMask; shs != 0; shs &= shs - 1) {
+        const int sh = std::countr_zero(shs);
+        const ShaperParams fields = shaperParams(kFxSlots + sh);
+        const std::array<double, 3> &in = shaperIn[sh];
+        const ShaperSettings now = shaperSettings(
+            [&](int i) {
+                return i == fields.drive ? in[0] : i == fields.output ? in[1] : i == fields.mix ? in[2] : p[i];
+            },
+            fields);
+        const ShaperSettings &set = v.shaperSettings[sh].last();
+        save(v.levels.shaperDrive[sh], v.levels.shaperDrive[sh] + (now.drive - set.drive));
+        save(v.levels.shaperOutput[sh], v.levels.shaperOutput[sh] + (now.output - set.output));
+        save(v.levels.shaperMix[sh], v.levels.shaperMix[sh] + (now.mix - set.mix));
+    }
+}
+
+// The block's steps, but a level the operators take somewhere counts as moving, so its route runs.
+FMVIBE_NOINLINE const Synth::Levels &Synth::audioSteps(const Levels &step) {
+    audioBy_ = step;
+    const std::span<double> by = values(audioBy_), reach = values(audioReach_);
+    for (size_t k = 0; k < by.size(); ++k)
+        if (reach[k] > 0.0 && by[k] == 0.0)
+            by[k] = reach[k];
+    return audioBy_;
+}
+
+// Puts back what audioSample() moved, with what has moved it since (the ramps', the increments' and the warp's steps).
+FMVIBE_NOINLINE void Synth::audioRestore() {
+    AudioRun &run = audioRun_;
+    for (int k = run.savedCount - 1; k >= 0; --k) {
+        const AudioRun::Saved &s = run.saved[k];
+        *s.at = s.was + (*s.at - s.set);
+    }
+    run.savedCount = 0;
 }
 
 void Synth::shareVoiceParams(const ParamValues &params) {
@@ -1538,6 +2869,109 @@ WarpBends warpBends(const WarpCoefs &coefs, const WarpKinks &kinks, const float 
 
 } // namespace
 
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+void Synth::unisonCopies(Operator &op, int index, int copies, double inc, double detune, double spread,
+                         double monoGain, const UnisonModes &modes, const UnisonIncs *&incs,
+                         const UnisonGains *&gains, std::array<double, kMaxUnison> &weights) {
+    // The curve, the pan and the note's seed as one number, whole and exact: the seed only for the Random modes, so
+    // the others keep their memos from note to note.
+    const double seedKey = modes.curve == UniCurve::Random || modes.pan == UniPan::Random
+                               ? static_cast<double>(modes.seed)
+                               : 0.0;
+    const double modesKey = static_cast<double>(modes.curve) +
+                            static_cast<double>(UniCurve::Count) *
+                                (static_cast<double>(modes.pan) + static_cast<double>(UniPan::Count) * seedKey);
+    auto spreadOf = [&] { return unisonSpread(copies, modes.curve, modes.pan, modes.blend, modes.seed, index); };
+    incs = &op.unisonIncs.get({inc, detune, static_cast<double>(copies), modesKey}, [&] {
+        const UnisonSpreadOut at = spreadOf();
+        UnisonIncs c{};
+        for (int k = 0; k < copies; ++k)
+            c.inc[k] = std::min(inc * std::exp2(at.detune[k] * detune / 1200.0), 0.5);
+        return c;
+    });
+    gains = &op.unisonGains.get({spread, static_cast<double>(copies), modesKey, modes.blend}, [&] {
+        const UnisonSpreadOut at = spreadOf();
+        weights = at.weight;
+        return copyGains(copies, at.pan, at.weight, spread, monoGain);
+    });
+}
+
+Synth::UnisonModes Synth::unisonModesOf(const double *p, int op, uint64_t order) {
+    // The Random modes draw from the note: a seed of its own, the same every block.
+    return {static_cast<UniCurve>(
+                stepped(p[paramIndex(op, OpParam::UnisonCurve)], static_cast<int>(UniCurve::Count) - 1)),
+            static_cast<UniPan>(stepped(p[paramIndex(op, OpParam::UnisonPan)], static_cast<int>(UniPan::Count) - 1)),
+            std::clamp(p[paramIndex(op, OpParam::UnisonBlend)], 0.0, 1.0), static_cast<uint32_t>(order)};
+}
+
+Synth::UnisonGains Synth::copyGains(int copies, const std::array<double, kMaxUnison> &pan,
+                                    const std::array<double, kMaxUnison> &weight, double spread, double monoGain) {
+    UnisonGains c{};
+    for (int k = 0; k < copies; ++k) {
+        const double angle = (pan[k] * spread + 1.0) * std::numbers::pi / 4.0;
+        c.gainL[k] = std::numbers::sqrt2 * std::cos(angle) * monoGain * weight[k];
+        c.gainR[k] = std::numbers::sqrt2 * std::sin(angle) * monoGain * weight[k];
+    }
+    return c;
+}
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+std::array<double, kMaxUnison> Synth::unisonDetunes(int index, int copies, const UnisonModes &modes) {
+    return unisonSpread(copies, modes.curve, modes.pan, modes.blend, modes.seed, index).detune;
+}
+
+FMVIBE_NOINLINE Synth::OpTune Synth::opTuneOf(const std::array<double, 6> &in) {
+    const auto [fixed, ratio, freq, mult, semitones, cents] = in;
+    OpTune t;
+    t.fixed = fixed >= 0.5;
+    if (!t.fixed) {
+        t.ratio = ratioFromNorm(std::clamp(ratio, 0.0, kRatioModNorm));
+        t.transpose = std::exp2(semitones / 12.0 + cents / 1200.0);
+    } else {
+        t.hz = fixedHz(freq, mult);
+        if (semitones != 0.0 || cents != 0.0)
+            t.hz *= std::exp2(semitones / 12.0 + cents / 1200.0);
+    }
+    return t;
+}
+
+FMVIBE_NOINLINE Synth::PanTurn Synth::panTurnOf(double pan) {
+    const double angle = (pan + 1.0) * std::numbers::pi / 4.0;
+    return {std::cos(angle), std::sin(angle)};
+}
+
+// Takes what the last block's ramp moved operator `i`'s wave by into its copies' phases, and returns how far its Phase,
+// modulated as the voice has it, still is from where the wave stands, the short way round (100 % is 0 % again), for
+// this block's ramp.
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+double Synth::turnPhase(Voice &v, int i, double phase) {
+    Operator &op = v.ops[i];
+    const double moved = v.levels.phase[i];
+    for (int k = 0; k < kMaxUnison; ++k) {
+        op.phases[k] += moved - std::floor(op.phases[k] + moved);
+        op.startPhases[k] += moved - std::floor(op.startPhases[k] + moved);
+    }
+    v.levels.phase[i] = 0.0;
+    v.phaseSet[i] += moved;
+    const double left = std::remainder(phase - v.phaseSet[i], 1.0);
+    if (std::abs(left) >= 1e-9)
+        return left;
+    v.phaseSet[i] = phase; // there
+    return 0.0;
+}
+
 // Each copy read through its warp, and restarted by its master.
 #ifdef _MSC_VER
 __declspec(noinline)
@@ -1545,7 +2979,7 @@ __declspec(noinline)
 __attribute__((noinline))
 #endif
 Synth::OpSample Synth::warpedSample(Operator &op, const float *table, double offset, double factor, int copies,
-                                    const UnisonGains *gains, bool sides,
+                                    const UnisonGains *gains, const double *weights, bool sides,
                                     const std::array<double, kMaxUnison> &syncIncStep, double warpStep) {
     OpSample out;
     const WarpCoefs coefs = warpCoefs(op.warp, op.warpNow);
@@ -1612,7 +3046,7 @@ Synth::OpSample Synth::warpedSample(Operator &op, const float *table, double off
         }
         if (op.phases[k] >= 1.0 || op.phases[k] < 0.0)
             op.phases[k] -= std::floor(op.phases[k]);
-        out.mono += x;
+        out.mono += x * weights[k];
         if (sides) {
             out.l += x * gains->gainL[k];
             out.r += x * gains->gainR[k];
@@ -1623,6 +3057,115 @@ Synth::OpSample Synth::warpedSample(Operator &op, const float *table, double off
     return out;
 }
 
+// What the voice's LFO in place `s` (an LFO, a Random source or a Curve) puts out this block (-1..1), as the block
+// starts, moving it on by the block's `hostFrames`; `p` are the voice's params. Out of renderBlock(), whose code MSVC
+// builds worse the more goes into it.
+FMVIBE_NOINLINE double Synth::voiceLfo(Voice &v, int s, const double *p, const ParamValues &params,
+                                       uint32_t hostFrames) const {
+    auto get = [p](int i) { return p[i]; };
+    Lfo &lfo = v.lfos[s];
+    // A free LFO takes the shared clock, which render() moves on; switched
+    // back to retrigger, it carries on from there. A one-shot is never free.
+    // So does an anchored one, which render() moves to where the transport stands.
+    const bool oneShot = lfoOneShot(get, s);
+    const bool free = lfoShared(get, s);
+    const LfoLoop loop = lfoLoop(get, s);
+    const double chaos = p[paramIndex(s, SourceParam::RandomChaos)];
+    // A note takes a new value for it to glide to; so does a note retriggering it in mono while it stands
+    // still, where one running carries on from the value it holds. A joined voice's Random carries on with
+    // the held one's step.
+    if (free)
+        lfo = freeLfos_[s];
+    else if (v.newRandom && !v.keepLfos && (v.fresh || lfoHeld(get, s)))
+        lfo.held = randomStep(lfo.from, chaos, v.rng);
+    const LfoShape shape = lfoShape(get, s);
+    // A note starts it at its Phase (100 % is 0 % again), read here so that host modulation sent with the
+    // note applies. A free one keeps the shared clock, and Random its steps.
+    if (lfo.restart && shape != LfoShape::Random) {
+        const double start = p[paramIndex(s, SourceParam::Phase)];
+        lfo.phase = start - std::floor(start);
+    }
+    lfo.restart = false;
+    // A Curve in Sustain let go leaves its loop (see leaveLoop()); out of Sustain, it loops again.
+    if (!lfoSustain(get, s))
+        lfo.left = false;
+    else if (lfo.letGo && !lfo.left)
+        leaveLoop(params, s, lfo, v.curveReleases[s], loop);
+    // Left in Sustain, the level it was at carried on top of the curve, within the curve's reach.
+    const double curve = lfoOutput(get, params, s, lfo);
+    const double value = lfo.left ? std::clamp(curve + leftOffset(lfo, v.curveReleases[s]), -1.0, 1.0) : curve;
+    if (!free)
+        advanceLfo(lfo, lfoHz(get, s, tempo_), hostFrames, v.rng, oneShot, chaos, loop, &v.curveReleases[s]);
+    return value;
+}
+
+// A Curve's Slew: what it puts out lags behind its curve, as a MIDI source's follows its controller, from where the curve
+// is as the note starts (`restart`). Off, it is the curve's value, which it keeps, so turned on it glides from there.
+// `out` is what it put out last, `slew` its CurveSlew param.
+FMVIBE_NOINLINE double Synth::curveSlew(double &out, double in, double slew, bool restart, uint32_t hostFrames) const {
+    if (slew <= 0.0 || restart)
+        out = in;
+    else
+        out = in + (out - in) * std::exp(-static_cast<double>(hostFrames) / (timeFromNorm(slew) * sampleRate_));
+    return out;
+}
+
+// Out of renderBlock(), as only some patches play a Rate/Level envelope. Switched to another, its AHDSR (or its drawn
+// envelope, which follows it as it is then) goes on from where it is.
+FMVIBE_NOINLINE void Synth::followRates(Voice &v, int op, const double *p, const ParamValues &params,
+                                        double klsDb) {
+    Envelope &env = v.ops[op].env;
+    RateEnvelope &rates = v.rateEnvs[op];
+    if (opEnvMode(p[paramIndex(op, OpParam::EnvMode)]) != OpEnvMode::Rates) {
+        const bool held = rates.held();
+        rates.rearm(); // switched back, it starts again from where the operator is then
+        if (env.followingRates())
+            env.unfollow(held);
+        return;
+    }
+    RateEnvelope::Settings s;
+    for (int k = 0; k < 4; ++k) {
+        s.rates[k] = p[paramIndex(op, static_cast<OpParam>(static_cast<int>(OpParam::EnvRate1) + k))];
+        s.levels[k] = p[paramIndex(op, static_cast<OpParam>(static_cast<int>(OpParam::EnvLevel1) + k))];
+    }
+    // Rate Scaling by the key played, transposed by the global Pitch as set (not as its modulation bends it).
+    s.scaling = RateEnvelope::scalingSpeeds(p[paramIndex(op, OpParam::EnvRateScale)],
+                                            v.glide + params[paramIndex(GlobalParam::Pitch)]);
+    // The DX7's output level its levels are on (see OpParam::EnvOut): the operator's scaled level (0-127), with its
+    // keyboard scaling added before the chip's 127 ceiling, and what its slots move it by (velocity, through the
+    // velocity source's curve) added after it, as the chip works them out. The base is the voice's value before its
+    // slots, so velocity's own lift is not held at the ceiling.
+    const int outIndex = paramIndex(op, OpParam::EnvOut);
+    s.out = dx7OutLevel(v, outIndex, p[outIndex], klsDb) * 32.0;
+    rates.prepare(s, rate_, env.level());
+    env.follow(rates);
+}
+
+// Out of renderBlock(), as only some patches play a drawn envelope.
+FMVIBE_NOINLINE void Synth::followDrawn(Voice &v, int op, const double *p, const ParamValues &params) {
+    Envelope &env = v.ops[op].env;
+    DrawnEnvelope &drawn = v.drawn[op];
+    if (opEnvMode(p[paramIndex(op, OpParam::EnvMode)]) != OpEnvMode::Curve) { // switched to another, which goes on
+        drawn.stop();                                                          // from where it is
+        if (env.following())
+            env.unfollow(drawn.held());
+        return;
+    }
+    const double seconds = p[paramIndex(op, OpParam::EnvSync)] >= 0.5
+                               ? divisionSeconds(p[paramIndex(op, OpParam::EnvDivision)], tempo_)
+                               : timeFromNorm(p[paramIndex(op, OpParam::EnvLength)]);
+    double start = p[paramIndex(op, OpParam::EnvLoopStart)], end = p[paramIndex(op, OpParam::EnvLoopEnd)];
+    start = std::isfinite(start) ? std::clamp(start, 0.0, 1.0) : 0.0;
+    end = std::isfinite(end) ? std::clamp(end, 0.0, 1.0) : 1.0;
+    const double slew = p[paramIndex(op, OpParam::EnvSlew)];
+    drawn.prepare(&params[opEnvShapeIndex(op)], seconds * rate_, std::min(start, end), std::max(start, end),
+                  p[paramIndex(op, OpParam::EnvSustain)] >= 0.5, env.level(), rate_,
+                  slew > 0.0 ? timeFromNorm(slew) * rate_ : 0.0);
+    env.follow(drawn);
+    // Switched from its Rate/Level envelope: that one starts again from where the operator is, should it come back.
+    v.rateEnvs[op].rearm();
+}
+
 void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFrames, const ParamValues &params) {
     // This voice's param values before LFOs and envelopes: automation plus host modulation, global and per voice.
     // Freeform shapes are read from `params`; slot modulation of the effects reaches them in render(). What every
@@ -1631,7 +3174,18 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     if (!voiceBaseReady_)
         shareVoiceParams(params);
     auto raw = [&](int i) { return voiceBase_[i] + v.mod[i]; };
-    auto inRange = [this](int i, double value) { return std::clamp(value, paramMin_[i], paramMax_[i]); };
+    auto inRange = [&](int i, double value) {
+        // The DX7's output level takes the velocity's lift past its own top, as the chip adds it after its 127 ceiling:
+        // the level as set and modulated by the host held in its range, then what the slots move it by (see
+        // dx7OutBase()), so no more than the slots' own lift goes past it.
+        if (opOfField(i, OpParam::EnvOut) >= 0) {
+            const double host = raw(i);
+            if (host < paramMin_[i] || host > paramMax_[i])
+                value = std::clamp(host, paramMin_[i], paramMax_[i]) + (value - host);
+            return std::clamp(value, paramMin_[i], paramMax_[i] + kDx7OutLift);
+        }
+        return std::clamp(value, paramMin_[i], paramMax_[i]);
+    };
 
     // Then each param in its range, with the voice's slot modulation added to the params it moves, in the order it
     // comes. `p` starts as the shared values in their ranges with the voice's host modulation; withSlotMods() sets
@@ -1660,7 +3214,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         }
         for (int m = 0; m < v.slotModCount; ++m) {
             const int i = v.slotMods[m].index;
-            if (i >= kVoiceParamCount)
+            if (i >= kVoiceParamCount || v.slotMods[m].shown)
                 continue;
             if (slotPassOf_[i] != slotPass_) { // the first slot on this param
                 slotPassOf_[i] = slotPass_;
@@ -1687,7 +3241,8 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     auto scaleOf = [&](int source, int s) {
         double scale = hostValue(params, slotScaleIndex(source, s));
         if (const int aux = slotAux(getParam, source, s); aux >= 0)
-            scale *= runsPerVoice(aux) || isMacro(aux) ? v.auxOut[aux] : macroKnobs_[kMacros];
+            scale *= auxScale(hostValue(params, slotAuxDepthIndex(source, s)),
+                              runsPerVoice(aux) || isMacro(aux) ? v.auxOut[aux] : macroKnobs_[kMacros]);
         return scale;
     };
     // What slot `s` of `source` takes of the source's `swing`, through the slot's curve (see slotCurveValue()).
@@ -1698,11 +3253,11 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     // with MPE on, a note on a member channel bends with its channel too. The bend is the host's MIDI pitch bend and the
     // Pitch Bend param (the editor's bend wheel) together, the param with the host's modulation of it for this voice
     // (a modulator per note bends each note its own way).
-    const double bend = std::clamp(bend_ + p[paramIndex(GlobalParam::PitchBend)], -1.0, 1.0);
+    const double bend = std::clamp(bend_ + seqBend_ + p[paramIndex(GlobalParam::PitchBend)], -1.0, 1.0);
     const double memberBend =
         mpe_ && memberChannel(v.note.channel) ? channelBend_[v.note.channel] * mpeBendRange_ : 0.0;
     auto pitchNow = [&] {
-        return v.glide + v.tuning + memberBend + bend * p[paramIndex(GlobalParam::BendRange)] +
+        return v.glide + v.tuning + v.seqTune + memberBend + bend * p[paramIndex(GlobalParam::BendRange)] +
                p[paramIndex(GlobalParam::Pitch)];
     };
     // Velocity puts out what the note came with, known before the places run, so the slots it scales as their aux
@@ -1725,7 +3280,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         shareSlots(params);
     // A shared slot's depth scale in this voice: what is the same for every voice, times its own source's aux.
     auto sharedScale = [&](const SharedSlot &slot) {
-        return slot.voiceAux >= 0 ? slot.scale * v.auxOut[slot.voiceAux] : slot.scale;
+        return slot.voiceAux >= 0 ? slot.scale * auxScale(slot.auxDepth, v.auxOut[slot.voiceAux]) : slot.scale;
     };
     auto collectSlots = [&](int source, double shown, double unipolar, double bipolar, bool bipolarSource) {
         v.sourceValues[source] = shown;
@@ -1742,6 +3297,10 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             }
         }
     };
+    // The operators, from what they put out over the last block, known before the places run, so the slots they scale
+    // as their aux take it too.
+    if (opSourceMask_ != 0)
+        runOpSources(v, params);
     // Empty places and switched-off sources stand still and modulate nothing.
     auto get = [&p](int i) { return p[i]; };
     for (int s = 0; s < kMaxSources; ++s) {
@@ -1752,33 +3311,12 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             continue;
         }
         if (runsLfo(type)) { // an LFO, or Random, a random one
-            Lfo &lfo = v.lfos[s];
-            // A free LFO takes the shared clock, which render() moves on; switched
-            // back to retrigger, it carries on from there. A one-shot is never free.
-            // So does an anchored one, which render() moves to where the transport stands.
-            const bool oneShot = p[paramIndex(s, SourceParam::OneShot)] >= 0.5;
-            const bool free = lfoShared(get, s);
-            const double chaos = p[paramIndex(s, SourceParam::RandomChaos)];
-            // A note takes a new value for it to glide to; so does a note retriggering it in mono while it stands
-            // still, where one running carries on from the value it holds. A joined voice's Random carries on with
-            // the held one's step.
-            if (free)
-                lfo = freeLfos_[s];
-            else if (v.newRandom && !v.keepLfos && (v.fresh || lfoHeld(get, s)))
-                lfo.held = randomStep(lfo.from, chaos, v.rng);
-            const LfoShape shape = lfoShape(get, s);
-            // A note starts it at its Phase (100 % is 0 % again), read here so that host modulation sent with the
-            // note applies. A free one keeps the shared clock, and Random its steps.
-            if (lfo.restart && shape != LfoShape::Random) {
-                const double start = p[paramIndex(s, SourceParam::Phase)];
-                lfo.phase = start - std::floor(start);
-            }
-            lfo.restart = false;
-            const double value = lfoOutput(get, params, s, lfo);
+            double value = voiceLfo(v, s, p, params, hostFrames);
+            if (type == SourceType::Curve) // a joined voice's from where the held one's was
+                value = curveSlew(v.follow[s], value, p[paramIndex(s, SourceParam::CurveSlew)],
+                                  v.fresh && !v.keepFollow, hostFrames);
             const bool lfoUnipolar = !sourceBipolar(get, s);
             collectSlots(s, lfoUnipolar ? 0.5 * (value + 1.0) : value, 0.5 * (value + 1.0), 0.5 * value, !lfoUnipolar);
-            if (!free)
-                advanceLfo(lfo, lfoHz(get, s, tempo_), hostFrames, v.rng, oneShot, chaos);
             continue;
         }
         if (type == SourceType::Midi) {
@@ -1825,10 +3363,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             p[paramIndex(s, SourceParam::Decay)],       p[paramIndex(s, SourceParam::Sustain)],
             p[paramIndex(s, SourceParam::Release)],     p[paramIndex(s, SourceParam::AttackCurve)],
             p[paramIndex(s, SourceParam::DecayCurve)], p[paramIndex(s, SourceParam::ReleaseCurve)]};
-        const EnvRates &rates = v.modEnvRates[s].get(times, [&] {
-            return envRates(times[0], times[1], times[2], times[3], times[4], times[5], times[6], times[7],
-                            sampleRate_);
-        });
+        const EnvRates &rates = v.modEnvRates[s].get(times, [&] { return envRatesOf(times, sampleRate_); });
         std::array<double, kControlBlock> levels; // as the block goes; the sources take its last
         env.run(rates, levels.data(), static_cast<int>(hostFrames));
     }
@@ -1894,7 +3429,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             const VoiceMovedSlot &slot = voiceMovedSlots_[k];
             const double offset = slotCurveValue(voiceKnob(slot.source) - (slot.bipolar ? 0.5 : 0.0), slot.curve,
                                                  slot.bipolar) *
-                                      slot.depth * (slot.aux >= 0 ? voiceKnob(slot.aux) : 1.0) -
+                                      slot.depth * (slot.aux >= 0 ? auxScale(slot.auxDepth, voiceKnob(slot.aux)) : 1.0) -
                                   slot.shared;
             v.slotMods[v.slotModCount++] = {slot.target, offset, slot.source * kSlots + slot.slot};
         }
@@ -1922,10 +3457,12 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     const bool starting = v.fresh;
     if (v.fresh) {
         v.fresh = false;
-        v.keepLfos = false;
+        v.keepLfos = v.keepFollow = false;
+        v.dx7.fill({}); // DX7 feedback starts from silence, not from what a voice stolen for it played
         for (int i = 0; i < kOps; ++i) {
             const double start = p[paramIndex(i, OpParam::Phase)];
             const double amount = p[paramIndex(i, OpParam::PhaseRandom)];
+            v.phaseSet[i] = start;
             for (int k = 0; k < kMaxUnison; ++k) {
                 const double phase = start + amount * 0.5 * (nextRandom(v.rng) + 1.0);
                 v.ops[i].phases[k] = phase - std::floor(phase);
@@ -1937,13 +3474,26 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         }
     }
 
+    // The sequencer's bend of the note moves on along the stretch it planned.
+    if (v.seqTuneLeft > 0) {
+        const uint32_t n = std::min(v.seqTuneLeft, hostFrames);
+        v.seqTuneLeft -= n;
+        v.seqTune = v.seqTuneLeft > 0 ? v.seqTune + v.seqTuneStep * n : v.seqTuneTo;
+    }
+
+    // Retuning continuously, the note follows its tuning as it changes, at once: what is left of a glide stays where
+    // it was from the note. Without a tuning (taken away, or out of the patch), it goes back to 12-TET.
+    // Out of line, and only where a tuning plays or a note goes back from one: the voices' loop is the plain patches'.
+    if (tuned() ? tuneContinuous_ : v.retune != 0.0)
+        retuneVoice(v);
     // Glide: the pitch closes 99 % of the gap to the note in the glide time.
+    const double tuned = v.note.key + v.retune;
     const double glideTime = p[paramIndex(GlobalParam::Glide)];
-    if (glideTime <= 0.0 || std::abs(v.glide - v.note.key) < 1e-3)
-        v.glide = v.note.key;
+    if (glideTime <= 0.0 || std::abs(v.glide - tuned) < 1e-3)
+        v.glide = tuned;
     else
-        v.glide = v.note.key + (v.glide - v.note.key) *
-                                   std::exp(std::log(0.01) * hostFrames / (timeFromNorm(glideTime) * sampleRate_));
+        v.glide = tuned + (v.glide - tuned) *
+                              std::exp(std::log(0.01) * hostFrames / (timeFromNorm(glideTime) * sampleRate_));
 
     // From here on the voice runs at its own rate, `frames` samples. Gains and
     // levels ramp toward the block's values over a control block's length,
@@ -1979,18 +3529,21 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             continue; // an effect's, which render() applies
         double modulated = raw(target);
         for (int k = 0; k < v.slotModCount; ++k)
-            modulated += v.slotMods[k].index == target ? v.slotMods[k].offset : 0.0;
+            modulated += v.slotMods[k].index == target && !v.slotMods[k].shown ? v.slotMods[k].offset : 0.0;
         set(target, inRange(target, modulated));
     }
     if (v.slotModCount > noteModsStart)
         pitch = pitchNow();
 
-    // A released voice whose sound is over runs on only while a mod envelope that modulates something releases,
-    // so what it modulates (an effect's knob, which follows the newest voice, and what the editor shows) follows
-    // the release down rather than jumping back; it renders nothing meanwhile, and ends once they have.
+    // A released voice whose sound is over runs on only while a mod envelope that modulates something releases, or a
+    // Curve in Sustain let go plays on to its end (see modulationReleasing()), so what it modulates (an effect's knob,
+    // which follows the newest voice, and what the editor shows) follows the release down rather than jumping back;
+    // it renders nothing meanwhile, and ends once they have.
     if (v.silent) {
         v.peak = 0.0;
-        if (v.fading || !modEnvReleasing(v, params))
+        v.opMean.fill(0.0); // its operators play no more
+        v.opLevel.fill(0.0);
+        if (v.fading || !modulationReleasing(v, params))
             endVoice(v);
         return;
     }
@@ -2001,17 +3554,17 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     const double gain = kVoiceLevel * v.exprGain;
     // Equal-power pan, unity at the center.
     const double pan = std::clamp(p[paramIndex(GlobalParam::Pan)] + v.exprPan, -1.0, 1.0);
-    const double angle = (pan + 1.0) * std::numbers::pi / 4.0;
+    const PanTurn &turn = v.pan.get({pan}, [&] { return panTurnOf(pan); });
     // A new voice starts at its gains and FM amount, as at its levels (below): its envelopes alone shape its start,
     // so a 0 ms attack starts at full level at once.
     if (starting) {
         v.fmScale = fmTarget;
-        v.gainL = gain * std::numbers::sqrt2 * std::cos(angle);
-        v.gainR = gain * std::numbers::sqrt2 * std::sin(angle);
+        v.gainL = gain * std::numbers::sqrt2 * turn.cos;
+        v.gainR = gain * std::numbers::sqrt2 * turn.sin;
     }
     const double fmStep = (fmTarget - v.fmScale) * ramp;
-    const double gainLStep = (gain * std::numbers::sqrt2 * std::cos(angle) - v.gainL) * ramp;
-    const double gainRStep = (gain * std::numbers::sqrt2 * std::sin(angle) - v.gainR) * ramp;
+    const double gainLStep = (gain * std::numbers::sqrt2 * turn.cos - v.gainL) * ramp;
+    const double gainRStep = (gain * std::numbers::sqrt2 * turn.sin - v.gainR) * ramp;
     // A stolen voice fades out, then ends; one joining a held note in poly legato fades in.
     const double fadeStep = v.fading ? -1.0 / (kStealFade * rate_) : v.fade < 1.0 ? 1.0 / (kJoinFade * rate_) : 0.0;
     // White noise is as loud in the audible band as when it runs at the host rate.
@@ -2030,14 +3583,15 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     std::array<double, kOps> noiseMid;
     std::array<double, kOps> noiseSide;
     // Unison: each copy has its own increment and stereo gains. The copies'
-    // mono sum, scaled by 1/sqrt(copies), is what other operators hear.
+    // mono sum, scaled by 1/sqrt(copies), is what other operators hear (each by its weight once Blend moves them).
     std::array<int, kOps> copies;
     std::array<double, kOps> monoGain;
     std::array<std::array<double, kMaxUnison>, kOps> incStep; // per sample, toward the block's increments
     std::array<bool, kOps> incMoving{}; // whether any of an operator's increments moves this block
     std::array<const UnisonIncs *, kOps> copy;
     // Sync and the warp (see Operator): the operators that read their wave through either, or still carry a sync's
-    // smoothing over, take a loop of their own (see warpedSample()). The masters' increments move like the copies' do.
+    // smoothing over, take a loop of their own (see warpedSample()), as do those whose copies Blend weighs. The
+    // masters' increments move like the copies' do.
     std::array<bool, kOps> warped{};
     std::array<double, kOps> warpStep{};
     std::array<std::array<double, kMaxUnison>, kOps> syncIncStep;
@@ -2053,12 +3607,18 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     bool stereo = false;
     for (int i = 0; i < kOps; ++i) {
         Operator &op = v.ops[i];
+        // Phase moved under the note, by its knob or its modulation, moves the wave along with it.
+        const double phaseNow = p[paramIndex(i, OpParam::Phase)];
+        if (phaseNow != v.phaseSet[i] || v.levels.phase[i] != 0.0)
+            target.phase[i] = turnPhase(v, i, phaseNow);
         opOn[i] = p[paramIndex(i, OpParam::Enabled)] >= 0.5;
         if (!opOn[i]) {
             // Off is off at once; switched on again, it comes back from silence. It plays nothing and routes
             // nothing (its targets stay at 0), so there is nothing more to work out for it.
             op.out = 0.0;
             op.prevOut = 0.0;
+            v.dx7[i] = {};
+            v.keyNow[i] = v.keyTo[i] = 1.0;
             op.incKnown = false;
             op.syncOn = false;
             op.syncKnown = false;
@@ -2072,35 +3632,50 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             v.levels.index[i].fill(0.0);
             continue;
         }
-        // Fixed, it plays at its Freq x Mult: the note, bend, glide and tuning, its ratio, Pitch and Detune don't move
-        // it; its unison copies still spread about it.
-        double hz = fixedHz(p[paramIndex(i, OpParam::FixedFreq)], p[paramIndex(i, OpParam::FixedMult)]);
-        if (p[paramIndex(i, OpParam::Fixed)] < 0.5) {
-            const double ratio = ratioFromNorm(std::clamp(p[paramIndex(i, OpParam::Ratio)], 0.0, kRatioModNorm));
-            const double cents = p[paramIndex(i, OpParam::Detune)];
-            const double semitones = p[paramIndex(i, OpParam::Transpose)];
-            hz = noteHz * ratio * std::exp2(semitones / 12.0 + cents / 1200.0);
-        }
+        // Fixed, it plays at its Freq x Mult: the note, bend, glide, tuning and the global Pitch and its ratio don't move
+        // it, its own Pitch and Detune and their modulation do (a pitch envelope or vibrato of its own); its unison
+        // copies still spread about it.
+        const std::array<double, 6> tuneBy{p[paramIndex(i, OpParam::Fixed)],     p[paramIndex(i, OpParam::Ratio)],
+                                           p[paramIndex(i, OpParam::FixedFreq)], p[paramIndex(i, OpParam::FixedMult)],
+                                           p[paramIndex(i, OpParam::Transpose)], p[paramIndex(i, OpParam::Detune)]};
+        const OpTune &tune = v.opTune[i].get(tuneBy, [&] { return opTuneOf(tuneBy); });
+        const double hz = tune.fixed ? tune.hz : noteHz * tune.ratio * tune.transpose;
         const double inc = std::min(hz / rate_, 0.5);
         const auto shape = static_cast<OpWave>(
             stepped(p[paramIndex(i, OpParam::Wave)], static_cast<int>(OpWave::Count) - 1));
         noise[i] = shape == OpWave::Noise;
 
-        const std::array<double, 8> times{
-            p[paramIndex(i, OpParam::Attack)],      p[paramIndex(i, OpParam::Hold)],
-            p[paramIndex(i, OpParam::Decay)],       p[paramIndex(i, OpParam::Sustain)],
-            p[paramIndex(i, OpParam::Release)],     p[paramIndex(i, OpParam::AttackCurve)],
-            p[paramIndex(i, OpParam::DecayCurve)], p[paramIndex(i, OpParam::ReleaseCurve)]};
-        rates[i] = op.rates.get(times, [&] {
-            return envRates(times[0], times[1], times[2], times[3], times[4], times[5], times[6], times[7], rate_);
-        });
+        const std::array<double, 8> times = opEnvFields(p, i);
+        rates[i] = op.rates.get(times, [&] { return envRatesOf(times, rate_); });
+        const OpEnvMode envMode = opEnvMode(p[paramIndex(i, OpParam::EnvMode)]);
+        if (envMode == OpEnvMode::Curve || op.env.following()) // its drawn envelope instead
+            followDrawn(v, i, p, params);
+        // Keyboard level scaling, by the key the voice plays (gliding with it), transposed by the global Pitch as set, as
+        // Rate Scaling takes it.
+        const double klsDb = keyScaleDb(
+            v.glide + params[paramIndex(GlobalParam::Pitch)], p[paramIndex(i, OpParam::KeyBreak)],
+            p[paramIndex(i, OpParam::KeyLeftDepth)], p[paramIndex(i, OpParam::KeyRightDepth)],
+            p[paramIndex(i, OpParam::KeyLeftCurve)], p[paramIndex(i, OpParam::KeyRightCurve)]);
+        if (envMode == OpEnvMode::Rates || op.env.followingRates()) // or its Rate/Level envelope
+            followRates(v, i, p, params, klsDb);
+        // What it puts out (to the output, the filters, the shapers and the operators it modulates) up or down. Exactly
+        // 1 while it is off. A DX7 voice's level is its output level (see OpParam::EnvOut) with its keyboard scaling
+        // added before the chip's 127 ceiling and what its slots move it by (velocity) after it, all in the chip's
+        // units, then amp modulation's dB.
+        const int outIndex = paramIndex(i, OpParam::EnvOut);
+        if (envMode == OpEnvMode::Rates || op.env.followingRates()) {
+            const double units = (dx7OutLevel(v, outIndex, p[outIndex], klsDb) - 127.0) * 32.0;
+            v.keyTo[i] = std::exp2(units / 256.0) * std::pow(10.0, -p[paramIndex(i, OpParam::EnvAtten)] / 20.0);
+        } else {
+            v.keyTo[i] = keyScaleGain(klsDb);
+        }
         target.out[i] = p[paramIndex(i, OpParam::Out)];
         // Its Pan, equal-power and unity at the center, as the voice's (above): on what it puts out, to the output,
         // the filters and the shapers; what other operators hear of it stays mono.
         const double opPan = std::clamp(p[paramIndex(i, OpParam::Pan)], -1.0, 1.0);
-        const double opAngle = (opPan + 1.0) * std::numbers::pi / 4.0;
-        target.panL[i] = std::numbers::sqrt2 * std::cos(opAngle);
-        target.panR[i] = std::numbers::sqrt2 * std::sin(opAngle);
+        const PanTurn &opTurn = v.opPan[i].get({opPan}, [&] { return panTurnOf(opPan); });
+        target.panL[i] = std::numbers::sqrt2 * opTurn.cos;
+        target.panR[i] = std::numbers::sqrt2 * opTurn.sin;
         double heard = target.out[i];
         for (int f = 0; f < kFilters; ++f) {
             target.send[i][f] = filterEnabled[f] ? p[sendIndex(i, f)] : 0.0;
@@ -2111,14 +3686,15 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             heard = std::max(heard, target.shaperSend[i][sh]);
         }
 
-        // Copies spread evenly from -1 to 1: detuned by up to Unison Detune
-        // cents and panned by up to Unison Spread.
+        // Copies spread from -1 to 1 as Unison Curve and Unison Pan say (see unison.h): detuned by up to Unison
+        // Detune cents and panned by up to Unison Spread, Blend turning the outer ones down.
         copies[i] = noise[i] ? 1
-                             : std::clamp(static_cast<int>(std::lround(p[paramIndex(i, OpParam::Unison)])), 1,
+                             : std::clamp(static_cast<int>(roundFast(p[paramIndex(i, OpParam::Unison)])), 1,
                                           kMaxUnison);
         monoGain[i] = 1.0 / std::sqrt(static_cast<double>(copies[i]));
-        const double detune = p[paramIndex(i, OpParam::UnisonDetune)];
+        const double detune = unisonDetuneCents(p[paramIndex(i, OpParam::UnisonDetune)]);
         const double spread = p[paramIndex(i, OpParam::UnisonSpread)];
+        const UnisonModes modes = unisonModesOf(p, i, v.order);
         // The warp: its amount ramps to this block's over a control block, as the levels do; a warp changed to another
         // first takes its amount down to 0 (the plain wave, whatever the warp), then switches and takes it up again.
         double squeeze = 1.0; // how much faster the warp reads the wave at its steepest, for the table
@@ -2160,7 +3736,11 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             op.warp = OpWarp::Off;
             op.warpNow = 0.0;
         }
-        warped[i] = op.syncOn || op.warp != OpWarp::Off || op.carrying;
+        // Blended copies weigh into the mono sum other operators hear, which only that loop does: the plain loops
+        // below, which most operators run, sum them as they are (a multiply a copy there cost every patch 2-3 %).
+        // So does one whose Phase is moving its wave, for as long as that takes.
+        warped[i] = op.syncOn || op.warp != OpWarp::Off || op.carrying || (modes.blend > 0.0 && copies[i] > 1) ||
+                    (!noise[i] && target.phase[i] != 0.0);
 
         // The table suits the highest copy, so none of them reaches past Nyquist, and the warp's steepest stretch.
         const double highest = (copies[i] > 1 ? inc * std::exp2(detune / 1200.0) : inc) * squeeze;
@@ -2179,22 +3759,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             noiseSide[i] = spread * noiseMid[i];
         }
         // The gains apart from the increments: a pitch that moves (vibrato, a bend, glide) works out only these.
-        auto copyOffset = [&](int k) { return copies[i] > 1 ? 2.0 * k / (copies[i] - 1) - 1.0 : 0.0; };
-        copy[i] = &op.unisonIncs.get({inc, detune, static_cast<double>(copies[i])}, [&] {
-            UnisonIncs c{};
-            for (int k = 0; k < copies[i]; ++k)
-                c.inc[k] = std::min(inc * std::exp2(copyOffset(k) * detune / 1200.0), 0.5);
-            return c;
-        });
-        copyGains[i] = &op.unisonGains.get({spread, static_cast<double>(copies[i])}, [&] {
-            UnisonGains c{};
-            for (int k = 0; k < copies[i]; ++k) {
-                const double copyAngle = (copyOffset(k) * spread + 1.0) * std::numbers::pi / 4.0;
-                c.gainL[k] = std::numbers::sqrt2 * std::cos(copyAngle) * monoGain[i];
-                c.gainR[k] = std::numbers::sqrt2 * std::sin(copyAngle) * monoGain[i];
-            }
-            return c;
-        });
+        unisonCopies(op, i, copies[i], inc, detune, spread, monoGain[i], modes, copy[i], copyGains[i], v.copyWeights[i]);
         // Panned, or still ramping back from a pan, it is stereo too.
         const bool panned = opPan != 0.0 || v.levels.panL[i] != v.levels.panR[i];
         stereo = stereo || ((((copies[i] > 1 || noise[i]) && spread > 0.0) || panned) && heard > 0.0);
@@ -2212,8 +3777,9 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         // The masters: each a cycle of the note, detuned as its copy is.
         if (op.syncOn) {
             const double noteInc = std::min(noteHz / rate_, 0.5);
+            const std::array<double, kMaxUnison> shares = unisonDetunes(i, copies[i], modes);
             for (int k = 0; k < copies[i]; ++k) {
-                const double to = std::min(noteInc * std::exp2(copyOffset(k) * detune / 1200.0), 0.5);
+                const double to = std::min(noteInc * std::exp2(shares[k] * detune / 1200.0), 0.5);
                 if (starting || !op.syncKnown || op.syncCopies != copies[i])
                     op.syncIncNow[k] = to;
                 syncIncStep[i][k] = (to - op.syncIncNow[k]) / static_cast<double>(std::max<uint32_t>(frames, 1));
@@ -2268,14 +3834,24 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         target.shaperDirect[sh] = shaperEnabled[sh] ? p[paramIndex(sh, ShaperParam::Out)] : 0.0;
         const ShaperParams fields = shaperParams(kFxSlots + sh);
         const ShaperSettings &settings = v.shaperSettings[sh].get(
-            {p[fields.drive], p[fields.mode], p[fields.output], p[fields.link], p[fields.mix], p[fields.symmetric]},
+            {p[fields.drive], p[fields.mode], p[fields.output], p[fields.link], p[fields.mix], p[fields.symmetric],
+             p[fields.stack]},
             [&] { return shaperSettings([&p](int index) { return p[index]; }, fields); });
         target.shaperDrive[sh] = settings.drive;
         target.shaperOutput[sh] = settings.output;
         target.shaperMix[sh] = settings.mix;
         curve[sh] = shaperTables_[sh].curve(settings.mode, settings.symmetric);
+        curve[sh].stack(settings.stack, stackFilters_);
         block[sh] = clipNeedsBlocker(settings.mode);
     }
+    // Operators moving params the voice plays by, every sample (see AudioKind).
+    const bool audioOn = opSourceMask_ != 0 && audioLaneCount_ > 0 &&
+                         startAudioMods(v, p, pitch, target,
+                                        {rates, wave, opShapes, highestInc, noise, colored, noiseCoefs, noiseMid,
+                                         noiseSide, copies, monoGain, copyGains, warped, opOn, filterEnabled,
+                                         shaperEnabled, stereo});
+    // What the routes are checked against: the block's levels, or with the operators, as far as they take each.
+    const Levels &routeTo = audioOn ? audioTo_ : target;
 
     // A new voice starts at its levels; after that they ramp.
     if (starting)
@@ -2303,6 +3879,19 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                     now[k] += by[k];
             }
     }
+    const Levels &routeBy = audioOn ? audioSteps(step) : step; // and the steps, likewise
+    // Keyboard level scaling ramps as the levels do; only the operators it scales (or one ramping back to 1) multiply
+    // their envelope by it, so a patch without it plays exactly as before and pays for no multiply.
+    uint32_t keyed = 0;
+    for (int i = 0; i < kOps; ++i) {
+        if (!opOn[i])
+            continue;
+        if (starting || std::abs(v.keyTo[i] - v.keyNow[i]) < 1e-9)
+            v.keyNow[i] = v.keyTo[i];
+        v.keyStep[i] = (v.keyTo[i] - v.keyNow[i]) * ramp;
+        if (v.keyNow[i] != 1.0 || v.keyStep[i] != 0.0)
+            keyed |= 1u << i;
+    }
     // Filters run only while something is routed into them (a route still
     // ramping down counts), and only once (on the left channel, copied right)
     // while the voice has no stereo spread.
@@ -2326,18 +3915,18 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     bool filterShapes = false;
     for (int sh = 0; sh < kShapers; ++sh) {
         for (int to = 0; to < kOps; ++to)
-            shaperUsed[sh] = shaperUsed[sh] || routed(target.shaperIndex[sh][to], current.shaperIndex[sh][to]);
+            shaperUsed[sh] = shaperUsed[sh] || routed(routeTo.shaperIndex[sh][to], current.shaperIndex[sh][to]);
         for (int f = 0; f < kFilters; ++f)
-            shaperUsed[sh] = shaperUsed[sh] || routed(target.shaperLink[sh][f], current.shaperLink[sh][f]);
+            shaperUsed[sh] = shaperUsed[sh] || routed(routeTo.shaperLink[sh][f], current.shaperLink[sh][f]);
         shaperUsed[sh] =
-            shaperEnabled[sh] && (shaperUsed[sh] || routed(target.shaperDirect[sh], current.shaperDirect[sh]));
+            shaperEnabled[sh] && (shaperUsed[sh] || routed(routeTo.shaperDirect[sh], current.shaperDirect[sh]));
     }
     // A shaper feeding another one that is used is used too; one feeding only itself isn't.
     for (int pass = 0; pass < kShapers; ++pass)
         for (int sh = 0; sh < kShapers; ++sh)
             for (int to = 0; to < kShapers; ++to)
                 shaperUsed[sh] = shaperUsed[sh] || (shaperEnabled[sh] && to != sh && shaperUsed[to] &&
-                                                    routed(target.shaperShaper[sh][to], current.shaperShaper[sh][to]));
+                                                    routed(routeTo.shaperShaper[sh][to], current.shaperShaper[sh][to]));
     // What the operators feed, then what that feeds in turn: filters and shapers can feed each other, round in a
     // loop too, so it takes a few passes for what runs to settle.
     std::array<bool, kShapers> shaperOn{};
@@ -2346,73 +3935,140 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         filterOn[f] = filterEnabled[f] && v.filterRing[f] > 0;
     for (int i = 0; i < kOps; ++i) {
         for (int f = 0; f < kFilters; ++f)
-            filterOn[f] = filterOn[f] || (filterEnabled[f] && routed(target.send[i][f], current.send[i][f]));
+            filterOn[f] = filterOn[f] || (filterEnabled[f] && routed(routeTo.send[i][f], current.send[i][f]));
         for (int sh = 0; sh < kShapers; ++sh)
             shaperOn[sh] =
-                shaperOn[sh] || (shaperUsed[sh] && routed(target.shaperSend[i][sh], current.shaperSend[i][sh]));
+                shaperOn[sh] || (shaperUsed[sh] && routed(routeTo.shaperSend[i][sh], current.shaperSend[i][sh]));
     }
     for (int pass = 0; pass < kFilters + kShapers; ++pass) {
         for (int f = 0; f < kFilters; ++f) {
             for (int from = 0; from < kFilters; ++from)
                 filterOn[f] = filterOn[f] || (from != f && filterEnabled[f] && filterOn[from] &&
-                                              routed(target.link[from][f], current.link[from][f]));
+                                              routed(routeTo.link[from][f], current.link[from][f]));
             for (int sh = 0; sh < kShapers; ++sh)
                 filterOn[f] = filterOn[f] || (filterEnabled[f] && shaperOn[sh] &&
-                                              routed(target.shaperLink[sh][f], current.shaperLink[sh][f]));
+                                              routed(routeTo.shaperLink[sh][f], current.shaperLink[sh][f]));
         }
         for (int sh = 0; sh < kShapers; ++sh) {
             for (int f = 0; f < kFilters; ++f) {
                 const bool shapes =
-                    shaperUsed[sh] && filterOn[f] && routed(target.filterShaper[f][sh], current.filterShaper[f][sh]);
+                    shaperUsed[sh] && filterOn[f] && routed(routeTo.filterShaper[f][sh], current.filterShaper[f][sh]);
                 shaperOn[sh] = shaperOn[sh] || shapes;
                 filterShapes = filterShapes || shapes;
             }
             for (int from = 0; from < kShapers; ++from)
                 shaperOn[sh] = shaperOn[sh] || (from != sh && shaperUsed[sh] && shaperOn[from] &&
-                                                routed(target.shaperShaper[from][sh], current.shaperShaper[from][sh]));
+                                                routed(routeTo.shaperShaper[from][sh], current.shaperShaper[from][sh]));
         }
     }
     bool shaperShapes = false; // whether any shaper that runs hears one (itself among them)
     for (int sh = 0; sh < kShapers; ++sh) {
         if (!shaperOn[sh]) {
-            v.shapers[sh] = {};
+            if (v.shaperHeld[sh]) { // when it runs again, it starts from silence
+                v.shapers[sh] = {};
+                v.shaperHeld[sh] = false;
+            }
             v.shaperOut[sh] = 0.0;
             v.shaperLast[sh] = {};
             continue;
         }
+        v.shaperHeld[sh] = true;
         for (int from = 0; from < kShapers; ++from)
             shaperShapes = shaperShapes ||
-                           (shaperOn[from] && routed(target.shaperShaper[from][sh], current.shaperShaper[from][sh]));
+                           (shaperOn[from] && routed(routeTo.shaperShaper[from][sh], current.shaperShaper[from][sh]));
     }
     const double pole = clipBlockerPole(rate_); // the shapers' DC blockers
-    // The settings of the filters that run, and their comb lines.
+    // The settings of the filters that run, and their comb lines; while a filter's inputs ramp (see below), its
+    // settings as they stand at each step, and the inputs it ramps from and to over the block.
     std::array<const FilterSettings *, kFilters> filter{};
+    std::array<FilterSettings, kFilters> filterStepped{};
+    std::array<bool, kFilters> filterMoving{};
+    // What a ramping filter scales its outputs by at the start and the end of the step it is in (see FilterGains),
+    // and how many samples that step has.
+    std::array<FilterGains, kFilters> gainsFrom{}, gainsTo{};
+    std::array<uint32_t, kFilters> stepLength{};
+    std::array<FilterInputs, kFilters> filterFrom{}, filterTo{};
+    // How far along their ramp this block takes them (a block shorter than a control block going its share), and the
+    // inputs `done` samples into it, at the end of the step that starts there.
+    const double filterShare = std::min(1.0, static_cast<double>(hostFrames) / kControlBlock);
+    const uint32_t filterStep = kFilterSubStep * static_cast<uint32_t>(oversampling_); // at the oversampled rate
+    auto filterInputsAt = [&](int f, uint32_t done) {
+        const double along =
+            filterShare * std::min(1.0, static_cast<double>(done + filterStep) / static_cast<double>(frames));
+        FilterInputs in = filterTo[f];
+        for (size_t i = 0; i < in.size(); ++i)
+            if (kFilterInputSmooth[i])
+                in[i] = along >= 1.0 ? filterTo[f][i] : filterFrom[f][i] + (filterTo[f][i] - filterFrom[f][i]) * along;
+        return in;
+    };
     std::array<std::array<float *, 2>, kFilters> combs{};
     bool filterBack = false; // whether any filter that runs hears itself or a later one
     for (int f = 0; f < kFilters; ++f) {
-        if (!filterOn[f]) { // when it runs again, it starts from silence
-            v.filters[f] = {};
+        if (!filterOn[f]) { // when it runs again, it starts from silence, at its inputs as they are then
+            if (v.filterHeld[f]) {
+                v.filters[f] = {};
+                v.filterHeld[f] = false;
+                v.filterInputsNow[f][0] = std::numeric_limits<double>::quiet_NaN();
+            }
             v.combDirty[f] = {true, true};
             v.filterRing[f] = 0;
             v.filterHeard[f] = 0;
             v.filterLast[f] = {};
             continue;
         }
+        v.filterHeld[f] = true;
         combs[f] = {combLine(v, f, 0), combLine(v, f, 1)};
         for (int from = f; from < kFilters; ++from)
-            filterBack = filterBack || (filterOn[from] && routed(target.link[from][f], current.link[from][f]));
-        // Without key tracking the pitch moves nothing (2 to the power of 0 is exactly 1): left out, so a pitch that
-        // moves doesn't have the settings worked out again.
-        const double keyTrack = p[paramIndex(f, FilterParam::KeyTrack)];
-        const std::array<double, 7> inputs{
-            p[paramIndex(f, FilterParam::Cutoff)], keyTrack, keyTrack != 0.0 ? pitch : 0.0,
-            p[paramIndex(f, FilterParam::Type)],   p[paramIndex(f, FilterParam::Slope)],
-            p[paramIndex(f, FilterParam::Resonance)], p[paramIndex(f, FilterParam::Drive)]};
-        filter[f] = &v.filterSettings[f].get(inputs, [&] {
-            const double cutoffHz = cutoffFromNorm(inputs[0]) * std::exp2((pitch - 60.0) / 12.0 * inputs[1]);
-            const auto type = static_cast<FilterType>(stepped(inputs[3], static_cast<int>(FilterType::Count) - 1));
-            return filterSettings(type, filterSlope(inputs[4]), cutoffHz, inputs[5], inputs[6], rate_);
-        });
+            filterBack = filterBack || (filterOn[from] && routed(routeTo.link[from][f], current.link[from][f]));
+        FilterInputs inputs = filterInputs(
+            p[paramIndex(f, FilterParam::Cutoff)], p[paramIndex(f, FilterParam::KeyTrack)], pitch,
+            p[paramIndex(f, FilterParam::Type)], p[paramIndex(f, FilterParam::Slope)],
+            p[paramIndex(f, FilterParam::Resonance)], p[paramIndex(f, FilterParam::Drive)],
+            p[paramIndex(f, FilterParam::Vowel)], p[paramIndex(f, FilterParam::Morph)],
+            p[paramIndex(f, FilterParam::MorphMode)]);
+        // The ladder, the diode and the Sallen-Key's self-oscillate at the top of their resonance, which would ring
+        // on without end: once the voice's operators have faded (see Voice::tail), it is held below that, so their
+        // ringing dies away as a loop's does.
+        if (v.tail && selfOscillates(filterTypeOf(inputs[FilterIn::Type])))
+            inputs[FilterIn::Resonance] = std::min(inputs[FilterIn::Resonance], kTailResonance);
+        // The inputs that move the filter smoothly ramp to the block's over a control block (a shorter block going its
+        // share of the way), worked out again every kFilterSubStep samples while they move: taken once a block, an
+        // LFO or envelope on the cutoff would step it every control block, a buzz at the control rate's multiples.
+        // The type, the slope and the morph's mode switch at once, and a new type takes every input at once.
+        FilterInputs &now = v.filterInputsNow[f];
+        if (std::isnan(now[0]) || now[FilterIn::Type] != inputs[FilterIn::Type])
+            now = inputs;
+        filterMoving[f] = false;
+        for (size_t i = 0; i < inputs.size(); ++i) {
+            if (!kFilterInputSmooth[i])
+                now[i] = inputs[i];
+            else if (now[i] != inputs[i])
+                filterMoving[f] = true;
+        }
+        filterFrom[f] = now;
+        filterTo[f] = inputs;
+        if (filterMoving[f]) {
+            for (size_t i = 0; i < inputs.size(); ++i) // where the block leaves them
+                if (kFilterInputSmooth[i])
+                    now[i] = filterShare >= 1.0 ? inputs[i] : now[i] + (inputs[i] - now[i]) * filterShare;
+            // An operator moving one of its settings has audioSample() work them out every sample, along the ramp.
+            if (audioOn && (audioFilterMask_ >> f & 1u))
+                filterMoving[f] = false;
+        }
+        if (filterMoving[f]) {
+            // As it was left: where the last block's ramp ended (the inputs it left, worked out at its last step), or
+            // the settings it held still at.
+            gainsFrom[f] = v.filterRamped[f] ? v.filterGainsLeft[f]
+                                             : filterGains(v.filterSettings[f].get(filterFrom[f], [&] {
+                                                   return filterSettingsFrom(filterFrom[f], rate_);
+                                               }));
+            filterStepped[f] = filterSettingsFrom(filterInputsAt(f, 0), rate_);
+            gainsTo[f] = filterGains(filterStepped[f]);
+            stepLength[f] = std::min(filterStep, frames);
+            filter[f] = &filterStepped[f];
+        } else {
+            filter[f] = &v.filterSettings[f].get(inputs, [&] { return filterSettingsFrom(inputs, rate_); });
+        }
         if (filter[f]->type == FilterType::Comb) // its lines start silent
             for (int c = 0; c < channels; ++c)
                 if (v.combDirty[f][c]) {
@@ -2449,13 +4105,13 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                 continue;
             OpRoutes &r = routes[i];
             for (int j = 0; j < kOps; ++j)
-                if (inUse(current.index[j][i], step.index[j][i]))
+                if (inUse(current.index[j][i], routeBy.index[j][i]))
                     r.ops[r.opCount++] = j;
             for (int f = 0; f < kFilters; ++f)
-                if (inUse(current.filterIndex[f][i], step.filterIndex[f][i]))
+                if (inUse(current.filterIndex[f][i], routeBy.filterIndex[f][i]))
                     r.filters[r.filterCount++] = f;
             for (int sh = 0; sh < kShapers; ++sh)
-                if (inUse(current.shaperIndex[sh][i], step.shaperIndex[sh][i]))
+                if (inUse(current.shaperIndex[sh][i], routeBy.shaperIndex[sh][i]))
                     r.shapers[r.shaperCount++] = sh;
             auto noteMode = [&](RouteMode mode) {
                 r.phaseOnly = r.phaseOnly && mode == RouteMode::Phase;
@@ -2468,12 +4124,12 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             for (int k = 0; k < r.shaperCount; ++k)
                 noteMode(routeModes_[kOps + kFilters + r.shapers[k]][i]);
             for (int f = 0; f < kFilters; ++f)
-                if (filterOn[f] && inUse(current.send[i][f], step.send[i][f]))
+                if (filterOn[f] && inUse(current.send[i][f], routeBy.send[i][f]))
                     r.sends[r.sendCount++] = f;
             for (int sh = 0; sh < kShapers; ++sh)
-                if (shaperOn[sh] && inUse(current.shaperSend[i][sh], step.shaperSend[i][sh]))
+                if (shaperOn[sh] && inUse(current.shaperSend[i][sh], routeBy.shaperSend[i][sh]))
                     r.shaperSends[r.shaperSendCount++] = sh;
-            r.out = inUse(current.out[i], step.out[i]);
+            r.out = inUse(current.out[i], routeBy.out[i]);
         }
     }
 
@@ -2482,7 +4138,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     for (int i = 0; i < kOps; ++i) {
         if (!opOn[i] || noise[i] || !routes[i].pitched)
             continue;
-        const double fm = std::max(fmTarget, v.fmScale);
+        const double fm = std::max(std::max(fmTarget, v.fmScale), audioOn ? audioFmReach_ : 0.0);
         double lin = 0.0, ex = 0.0;
         auto reach = [&](RouteMode mode, double now, double to) {
             const double depth = std::max(std::abs(now), std::abs(to)) * fm;
@@ -2493,13 +4149,13 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         };
         const OpRoutes &r = routes[i];
         for (int k = 0; k < r.opCount; ++k)
-            reach(routeModes_[r.ops[k]][i], current.index[r.ops[k]][i], target.index[r.ops[k]][i]);
+            reach(routeModes_[r.ops[k]][i], current.index[r.ops[k]][i], routeTo.index[r.ops[k]][i]);
         for (int k = 0; k < r.filterCount; ++k)
             reach(routeModes_[kOps + r.filters[k]][i], current.filterIndex[r.filters[k]][i],
-                  target.filterIndex[r.filters[k]][i]);
+                  routeTo.filterIndex[r.filters[k]][i]);
         for (int k = 0; k < r.shaperCount; ++k)
             reach(routeModes_[kOps + kFilters + r.shapers[k]][i], current.shaperIndex[r.shapers[k]][i],
-                  target.shaperIndex[r.shapers[k]][i]);
+                  routeTo.shaperIndex[r.shapers[k]][i]);
         const double highest = std::min(highestInc[i] * (std::exp2(std::min(ex, 16.0)) + lin), 0.5);
         wave[i] = opShapes[i] == OpWave::Custom ? customWaves_[i].table(highest) : waves_.table(opShapes[i], highest);
     }
@@ -2526,7 +4182,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                : at < kOps                                  ? &v.ops[at].out
                : at < kOps + kFilters                       ? &v.filterOut[at - kOps]
                                                             : &v.shaperOut[at - kOps - kFilters];
-        const double hz = followLowCutHz(p[paramIndex(src, SourceParam::FollowLowCut)]);
+        const double hz = cutoffOrOffHz(p[paramIndex(src, SourceParam::FollowLowCut)]);
         t.cut = hz > 0.0 && hz < 0.45 * rate_;
         if (!t.cut) {
             t.f->cut = {};
@@ -2540,9 +4196,31 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     }
 
     Levels &level = v.levels;
+    // The operators whose feedback runs as the DX7's (see FeedbackMode), and its samples a sample.
+    uint32_t dx7Fed = 0;
+    for (int i = 0; i < kOps; ++i)
+        if (dx7Feedback_[i] && opOn[i])
+            dx7Fed |= 1u << i;
+    const double dx7Step = kDx7Rate / rate_;
+    const uint32_t extras = keyed | dx7Fed; // the operators with either (see the loop below)
     double blockPeak = 0.0;
     std::array<double, kFilters> filterPeak{};
     const int scopeOp = &v == scopeVoice_ ? scope_.op : -1;
+    // The operators something listens to as they play, a single test a sample for the scope and the sources alike.
+    const uint32_t tapped = opSourceMask_ | (scopeOp >= 0 ? 1u << scopeOp : 0u);
+    const uint32_t fxOps = &v == fxFmVoice_ ? fxFmOps_ : 0u; // those the filter effects' FM hears, from the newest voice
+    // Operators moving this voice's filters' cutoffs, sample by sample.
+    const bool cutoffFm = opSourceMask_ != 0 && voiceFmCount_ > 0 && startCutoffFm(filter);
+    if (audioOn) {
+        audioRun_.filter = filter.data();
+        audioRun_.filterFrom = filterFrom;
+        audioRun_.filterTo = filterTo;
+        audioRun_.filterShare = filterShare;
+        audioRun_.frames = frames;
+        for (int f = 0; f < kFilters && cutoffFm; ++f)
+            if (filter[f] == &voiceFmNow_[f])
+                audioRun_.fmFilters |= 1u << f;
+    }
     for (uint32_t s = 0; s < frames; ++s) {
         v.fmScale += fmStep;
         v.gainL += gainLStep;
@@ -2556,6 +4234,8 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             for (int m = 0; m < movingCount; ++m)
                 now[moving[m]] += by[moving[m]];
         }
+        if (audioOn)
+            audioSample(v, s);
         std::array<double, 2> mix{};
         std::array<std::array<double, 2>, kFilters> toFilter{};
         std::array<std::array<double, 2>, kShapers> toShaper{};
@@ -2617,16 +4297,16 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
 
             // Its envelope a sample at a time, here: run a block ahead into a buffer of its own (Envelope::run()), the
             // same levels made the voices a sixth slower with one copy in the plugins' MSVC build.
-            const double envLevel = op.env.next(rates[i]);
+            double envLevel = op.env.next(rates[i]);
             // A synced operator's scope follows the note's cycles, which its own restart with.
             const double scopePhase = i != scopeOp ? 0.0 : op.syncOn ? op.syncPhases[0] : op.phases[0];
             double mono = 0.0, l = 0.0, r = 0.0;
             if (warped[i]) {
                 // Synced or warped (see Operator): in a function of its own, so the plain loops below are as they were.
                 const OpSample out =
-                    warpedSample(op, wave[i], offset, factor, copies[i], copyGains[i],
-                                 route.out || route.sendCount > 0 || route.shaperSendCount > 0, syncIncStep[i],
-                                 warpStep[i]);
+                    warpedSample(op, wave[i], offset + level.phase[i], factor, copies[i], copyGains[i],
+                                 v.copyWeights[i].data(), route.out || route.sendCount > 0 || route.shaperSendCount > 0,
+                                 syncIncStep[i], warpStep[i]);
                 mono = out.mono;
                 l = out.l;
                 r = out.r;
@@ -2695,8 +4375,37 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             }
             op.prevOut = op.out;
             op.out = mono * monoGain[i] * envLevel;
-            if (i == scopeOp)
-                scopeTake(scopePhase, op.out);
+            // Keyboard scaling and DX7 feedback, for the operators that have them, behind a single test, as two cost
+            // every patch more than their work.
+            if (extras >> i & 1u) {
+                if (keyed >> i & 1u) { // keyboard scaling's level on all it puts out
+                    v.keyNow[i] += v.keyStep[i];
+                    envLevel *= v.keyNow[i];
+                    op.out = mono * monoGain[i] * envLevel;
+                }
+                // DX7 feedback (see FeedbackMode): at each of the DX7's samples, what its feedback hears next, its last
+                // two's average, held between them; kept as the prevOut that, with its output, averages to it, so that
+                // its feedback is read as any other's (a branch there cost the voices' loop more than its work).
+                if (dx7Fed >> i & 1u) {
+                    Voice::Dx7Feed &fed = v.dx7[i];
+                    fed.tick += dx7Step;
+                    if (fed.tick >= 1.0) {
+                        fed.tick -= std::floor(fed.tick);
+                        fed.held = 0.5 * (op.out + fed.last);
+                        fed.last = op.out;
+                    }
+                    op.prevOut = 2.0 * fed.held - op.out;
+                }
+            }
+            if (tapped >> i & 1u) {
+                if (i == scopeOp) {
+                    const double wavePhase = op.syncOn ? scopePhase : scopePhase + level.phase[i]; // where its wave stands
+                    scopeTake(wavePhase - std::floor(wavePhase), op.out);
+                }
+                v.opSum[i] += op.out;
+                if (fxOps >> i & 1u)
+                    fxOpOut_[i][s / static_cast<uint32_t>(oversampling_)] += static_cast<float>(op.out);
+            }
             l *= envLevel * level.panL[i];
             r *= envLevel * level.panR[i];
             if (route.out) {
@@ -2727,7 +4436,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                     for (int c = 0; c < 2; ++c)
                         toShaper[sh][c] += v.shaperLast[from][c] * level.shaperShaper[from][sh];
             std::array<double, 2> y{};
-            for (int c = 0; c < channels; ++c) // as the shaper effect runs (see Effects::runShaper())
+            for (int c = 0; c < channels; ++c) // as the shaper effect runs (see fx::Shaper::run())
                 y[c] = v.shapers[sh][c].run(curve[sh], toShaper[sh][c], level.shaperDrive[sh], level.shaperOutput[sh],
                                             level.shaperMix[sh], block[sh], pole);
             if (!stereo)
@@ -2741,6 +4450,30 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             }
         }
 
+        for (int f = 0; f < kFilters; ++f) {
+            if (!filterOn[f] || !filterMoving[f])
+                continue;
+            const uint32_t into = s % filterStep;
+            const bool stepped = s > 0 && into == 0;
+            if (stepped) { // its ramp's next step
+                gainsFrom[f] = gainsTo[f];
+                filterStepped[f] = filterSettingsFrom(filterInputsAt(f, s), rate_);
+                gainsTo[f] = filterGains(filterStepped[f]);
+                stepLength[f] = std::min(filterStep, frames - s);
+            }
+            const double t = static_cast<double>(into + 1) / stepLength[f];
+            glideFilterGains(filterStepped[f], gainsFrom[f], gainsTo[f], t);
+            // An operator moving its cutoff moves it from these settings (see moveCutoffs()): taken up whole at each
+            // step, and what it scales its outputs by gliding in between, as here.
+            if (filter[f] == &voiceFmNow_[f]) {
+                if (stepped)
+                    voiceFmNow_[f] = filterStepped[f];
+                else
+                    glideFilterGains(voiceFmNow_[f], gainsFrom[f], gainsTo[f], t);
+            }
+        }
+        if (cutoffFm)
+            moveCutoffs(v, s);
         for (int f = 0; f < kFilters; ++f) {
             if (!filterOn[f]) {
                 v.filterOut[f] = 0.0;
@@ -2774,9 +4507,9 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         right[s] += mix[1] * v.gainR * v.fade;
         for (int k = 0; k < followCount; ++k) {
             FollowTap &t = followTaps[k];
-            const int channels = t.in ? 1 : 2;
+            const int heard = t.in ? 1 : 2; // channels
             double peak = 0.0, sq = 0.0;
-            for (int c = 0; c < channels; ++c) {
+            for (int c = 0; c < heard; ++c) {
                 double x = t.in ? *t.in : mix[c];
                 if (t.cut) {
                     std::array<double, 2> &ic = t.f->cut[c];
@@ -2791,7 +4524,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                 sq += x * x;
             }
             t.f->peak = std::max(t.f->peak, peak);
-            t.f->sumSq += sq / channels;
+            t.f->sumSq += sq / heard;
         }
     }
     for (int k = 0; k < followCount; ++k) {
@@ -2802,10 +4535,14 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                 if (std::abs(state) < 1e-20)
                     state = 0.0;
     }
+    if (audioOn)
+        audioRestore();
     for (int i = 0; i < kOps; ++i)
         if (opOn[i] && !noise[i])
             for (int k = 0; k < copies[i]; ++k)
                 v.ops[i].incNow[k] = copy[i]->inc[k];
+    if (tapped != 0)
+        finishOpSources(v, opOn, frames);
     bool filtersHeard = false; // whether a filter heard has put out anything within a comb line
     for (int f = 0; f < kFilters; ++f)
         if (filterOn[f]) {
@@ -2817,6 +4554,11 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                                    : std::max(0, v.filterHeard[f] - static_cast<int>(frames));
             filtersHeard = filtersHeard || v.filterHeard[f] > 0;
         }
+    for (int f = 0; f < kFilters; ++f) { // where each ramp ended, which the next block's starts from
+        v.filterRamped[f] = filterOn[f] && filterMoving[f];
+        if (v.filterRamped[f])
+            v.filterGainsLeft[f] = gainsTo[f];
+    }
 
     // Once released, the voice ends when every operator that is heard (directly
     // or through a filter or shaper) has faded and the filters have rung out. A stolen
@@ -2824,11 +4566,11 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     bool sounding = false;
     double peak = 0.0;
     for (int i = 0; i < kOps; ++i) {
-        double heard = target.out[i];
+        double heard = routeTo.out[i];
         for (int f = 0; f < kFilters; ++f)
-            heard = std::max(heard, target.send[i][f]);
+            heard = std::max(heard, routeTo.send[i][f]);
         for (int sh = 0; sh < kShapers; ++sh)
-            heard = std::max(heard, target.shaperSend[i][sh]);
+            heard = std::max(heard, routeTo.shaperSend[i][sh]);
         if (heard <= 0.0)
             continue;
         sounding = sounding || !v.ops[i].env.idle();
@@ -2840,17 +4582,20 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     if (v.fading && v.fade <= 0.0)
         endVoice(v);
     else if (v.released && !sounding && blockPeak < kVoiceQuietFloor && !filtersHeard) {
-        if (modEnvReleasing(v, params))
+        if (modulationReleasing(v, params))
             v.silent = true; // its sound is over, but not its modulation
         else
             endVoice(v);
     }
 }
 
-bool Synth::modEnvReleasing(const Voice &v, const ParamValues &params) const {
+bool Synth::modulationReleasing(const Voice &v, const ParamValues &params) const {
     for (int s = 0; s < kMaxSources; ++s) {
-        if (v.modEnvs[s].idle() || sourceType(params[paramIndex(s, SourceParam::Type)]) != SourceType::Env ||
-            params[sourceEnabledIndex(s)] < 0.5)
+        const SourceType type = sourceType(params[paramIndex(s, SourceParam::Type)]);
+        const bool going = type == SourceType::Env ? !v.modEnvs[s].idle()
+                                                   : type == SourceType::Curve &&
+                                                         leftGoing(v.lfos[s], v.curveReleases[s]);
+        if (!going || params[sourceEnabledIndex(s)] < 0.5)
             continue;
         for (int slot = 0; slot < kSlots; ++slot)
             if (slotTarget(params[slotTargetIndex(s, slot)]) >= 0 && params[slotAmountIndex(s, slot)] != 0.0 &&

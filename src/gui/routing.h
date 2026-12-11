@@ -2,7 +2,7 @@
 
 // The routing graph's model: which nodes there are, which param joins two of them or sends one out, and where
 // their wires and arrowheads go. Shared by the editor's own files only (see view.cpp), in namespace detail;
-// routing.cpp holds the View's methods that connect and reroute.
+// RoutingModel (routingmodel.h) connects and reroutes, and the routing panel (routingpanel.h) shows them.
 
 #include "layout.h"
 #include "theme.h"
@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <optional>
 #include <string>
 
 namespace fmvibe::gui::detail {
@@ -110,6 +112,33 @@ inline int outParam(int node) {
                                 : paramIndex(node, OpParam::Out);
 }
 
+// The nodes the routing graph shows in their places, by node: those that are on (`on`), and a node (an operator, a
+// filter or a shaper) that is off but still wired (`wired`: a route above 0 % or kept at 0 %) to OUT or to another node
+// shown, unless it was hidden (`hidden`, UiLayout::hiddenNodes), which shows dim. Two nodes off that are wired only to
+// each other show both. The others are docked under OUT as ghosts.
+template <class On, class Wired>
+std::array<bool, kNodes> graphNodes(On on, Wired wired, uint32_t hidden) {
+    std::array<bool, kNodes> shown{};
+    for (int node = 0; node < kNodes; ++node)
+        shown[node] = on(node) || !((hidden >> node) & 1u);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (int node = 0; node < kNodes; ++node) {
+            if (!shown[node] || on(node) || wired(outParam(node)))
+                continue;
+            bool joined = false;
+            for (int other = 0; other < kNodes && !joined; ++other)
+                joined = other != node && shown[other] &&
+                         (wired(routeParam(node, other)) || wired(routeParam(other, node)));
+            if (!joined) {
+                shown[node] = false;
+                changed = true;
+            }
+        }
+    }
+    return shown;
+}
+
 // The route from `from` into `to`, kNodes standing for the output.
 inline int routeTo(int from, int to) {
     return to == kNodes ? outParam(from) : routeParam(from, to);
@@ -154,10 +183,33 @@ inline bool isPowerParam(int param) {
     return false;
 }
 
+// The inspector's lens's leader: from the node it shows (`node`), while the routing graph shows it (`graphShown`) and it
+// is in its place there (on, or dim), level across to the lens; where it starts, that node's left side.
+inline std::optional<Point> lensLeaderStart(const RoutingModel &routing, int node, bool graphShown) {
+    if (!graphShown || !routing.nodeShown(node))
+        return std::nullopt;
+    const Point center = routing.nodeCenter(node);
+    const float extent = (isBoxNode(node) ? kFilterHalfW : kNodeRadius) + kSelectedRing + 2.0f;
+    return Point{center.x - extent, center.y};
+}
+
 inline std::string nodeTitle(int node) {
     return isShaperNode(node)   ? trf(Str::NodeShaper, {std::to_string(shaperOfNode(node) + 1)})
            : isFilterNode(node) ? trf(Str::NodeFilter, {std::to_string(node - kOps + 1)})
                                 : trf(Str::NodeOperator, {kNodeNames[node]});
+}
+
+// A fixed operator's Freq x Mult (as its params hold them): "440 Hz" in the inspector's summary line, `compact`
+// "440Hz" or "5.3kHz" inside its circle in the graph.
+inline std::string fixedHzText(double freq, double mult, bool compact) {
+    const double hz = fixedHz(freq, mult);
+    char text[32];
+    if (hz >= 1000.0) {
+        std::snprintf(text, sizeof(text), compact ? "%.2g" : "%.2f", hz / 1000.0);
+        return std::string(text) + (compact ? "kHz" : " kHz");
+    }
+    std::snprintf(text, sizeof(text), hz >= 100.0 ? "%.0f" : hz >= 10.0 ? "%.1f" : hz >= 0.1 ? "%.2f" : "%.3f", hz);
+    return std::string(text) + (compact ? "Hz" : " Hz");
 }
 
 constexpr float kHintX = kRouting.x + 330.0f; // the routing graph's hint, in its title row
@@ -215,8 +267,9 @@ inline Wire bentWire(int fromNode, Point a, int toNode, Point b, float bend) {
 // furthest along each axis at its ends or where its slope along that axis is 0.
 inline bool wireInside(const Wire &w) {
     const Rect frame = kRouting.inset(6.0f);
-    if (w.label.x < kRouting.x + 26.0f || w.label.x > kRouting.right() - 26.0f || w.label.y < kRouting.y + 12.0f ||
-        w.label.y > kRouting.bottom() - 12.0f) // half a label chip in from the edge
+    constexpr float kInX = 0.5f * kWireLabelW + 7.0f, kInY = 0.5f * kWireLabelH + 3.0f; // half a label chip in
+    if (w.label.x < kRouting.x + kInX || w.label.x > kRouting.right() - kInX || w.label.y < kRouting.y + kInY ||
+        w.label.y > kRouting.bottom() - kInY)
         return false;
     auto within = [](float p0, float p1, float p2, float lo, float hi) {
         float low = std::min(p0, p2), high = std::max(p0, p2);
@@ -322,12 +375,6 @@ inline void arrowHead(Canvas &c, Point base, Point dir, Color color) {
     c.fillPolygon(points, 3, color);
 }
 
-// What can be grabbed of an arrowhead with its base at `base`, pointing along `dir`.
-inline Rect arrowGrip(Point base, Point dir) {
-    const Point middle{base.x + dir.x * 4.0f, base.y + dir.y * 4.0f};
-    return {middle.x - 9.0f, middle.y - 9.0f, 18.0f, 18.0f};
-}
-
 // The grips that drag a wire by its ends, reaching back along it from where it meets its nodes: its arrowhead (from
 // the base at `base`, pointing along `dir`), and its start (at `start`, leaving along `dir`).
 inline Rect wireEndGrip(Point base, Point dir) {
@@ -367,8 +414,9 @@ struct OutWire {
 inline OutWire outWireOf(int node, Point center, float bend = 0.0f) {
     const Wire w = wireBetween(node, center, kNodes, kOutCore, bend);
     OutWire out{w.start, w.control, w.end, w.label, w.tangent, false};
-    if (bend == 0.0f && std::hypot(w.end.x - w.start.x, w.end.y - w.start.y) < 44.0f) {
-        out.label = {out.label.x + out.dir.y * 22.0f, out.label.y - out.dir.x * 22.0f};
+    if (bend == 0.0f && std::hypot(w.end.x - w.start.x, w.end.y - w.start.y) < kOutLabelW + 4.0f) {
+        constexpr float kBeside = 0.5f * kOutLabelW + 2.0f;
+        out.label = {out.label.x + out.dir.y * kBeside, out.label.y - out.dir.x * kBeside};
         out.beside = true;
     }
     return out;

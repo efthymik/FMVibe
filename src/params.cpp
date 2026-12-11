@@ -1,4 +1,5 @@
 #include "params.h"
+#include "rateenvelope.h"
 #include "uistrings.h"
 
 #include <algorithm>
@@ -13,6 +14,8 @@
 
 namespace fmvibe {
 
+// Whether every param's id leads back to it is checked in paramids.cpp.
+
 namespace {
 
 constexpr Str kLfoShapeNames[] = {Str::LfoSine,   Str::LfoTriangle, Str::LfoSaw,
@@ -25,21 +28,52 @@ static_assert(std::size(kWaveNames) == static_cast<size_t>(OpWave::Count));
 constexpr Str kWarpNames[] = {Str::WarpOff,   Str::WarpBend,  Str::WarpSqueeze,
                               Str::WarpPulse, Str::WarpSteps, Str::WarpSync};
 static_assert(std::size(kWarpNames) == static_cast<size_t>(OpWarp::Count));
+constexpr Str kUniCurveNames[] = {Str::UniCurveLinear, Str::UniCurveCenter, Str::UniCurveSupersaw,
+                                  Str::UniCurveRandom};
+static_assert(std::size(kUniCurveNames) == static_cast<size_t>(UniCurve::Count));
+constexpr Str kUniPanNames[] = {Str::UniPanRamp, Str::UniPanAlternate, Str::UniPanRandom};
+static_assert(std::size(kUniPanNames) == static_cast<size_t>(UniPan::Count));
+const char *const kSeqPatternNames[] = {"A", "B", "C", "D"};
+static_assert(std::size(kSeqPatternNames) == static_cast<size_t>(kSeqPatterns));
+constexpr Str kSeqPlayNames[] = {Str::SeqPlayHost, Str::SeqPlayKey, Str::SeqPlayLatch};
+static_assert(std::size(kSeqPlayNames) == static_cast<size_t>(SeqPlay::Count));
+// The speeds, as multiples of a 1/16 step (kSeqStepsPerBeat / 4): a 1/4 step is x1/4, a 1/8 dotted x1/3, a 1/32 x2.
+const char *const kSeqRateNames[] = {"\xC3\x97" "1/4", "\xC3\x97" "1/3", "\xC3\x97" "1/2", "\xC3\x97" "2/3",
+                                     "\xC3\x97" "3/4", "\xC3\x97" "1",   "\xC3\x97" "1.5", "\xC3\x97" "2"};
+static_assert(std::size(kSeqRateNames) == static_cast<size_t>(SeqRate::Count));
+constexpr Str kSeqOrderNames[] = {Str::SeqOrderForward, Str::SeqOrderReverse, Str::SeqOrderPingPong,
+                                  Str::SeqOrderRandom};
+static_assert(std::size(kSeqOrderNames) == static_cast<size_t>(SeqOrder::Count));
+constexpr Str kSeqScaleNames[] = {Str::SeqScaleChromatic,       Str::SeqScaleMajor,           Str::SeqScaleMinor,
+                                  Str::SeqScaleDorian,          Str::SeqScalePhrygian,        Str::SeqScaleLydian,
+                                  Str::SeqScaleMixolydian,      Str::SeqScaleHarmonicMinor,   Str::SeqScaleMelodicMinor,
+                                  Str::SeqScalePentatonicMajor, Str::SeqScalePentatonicMinor, Str::SeqScaleBlues};
+static_assert(std::size(kSeqScaleNames) == static_cast<size_t>(SeqScale::Count));
 constexpr Str kFilterTypeNames[] = {Str::FilterLowPass, Str::FilterHighPass, Str::FilterBandPass, Str::FilterNotch,
-                                    Str::FilterComb};
+                                    Str::FilterComb,    Str::FilterLadder,   Str::FilterDiode,    Str::FilterSallenKeyLow,
+                                    Str::FilterSallenKeyHigh, Str::FilterFormant, Str::FilterMorph,
+                                    Str::FilterLadderHigh, Str::FilterLadderBand};
 constexpr Str kFilterTypeShortNames[] = {Str::FilterShortLowPass, Str::FilterShortHighPass, Str::FilterShortBandPass,
-                                         Str::FilterShortNotch, Str::FilterShortComb};
+                                         Str::FilterShortNotch, Str::FilterShortComb, Str::FilterShortLadder,
+                                         Str::FilterShortDiode, Str::FilterShortSallenKeyLow,
+                                         Str::FilterShortSallenKeyHigh, Str::FilterShortFormant,
+                                         Str::FilterShortMorph, Str::FilterShortLadderHigh,
+                                         Str::FilterShortLadderBand};
+constexpr Str kMorphModeNames[] = {Str::MorphBand, Str::MorphNotch};
+static_assert(std::size(kMorphModeNames) == static_cast<size_t>(MorphMode::Count));
 const char *const kFilterSlopeNames[] = {"6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct"};
 static_assert(std::size(kFilterSlopeNames) == static_cast<size_t>(kFilterSlopes));
 static_assert(std::size(kFilterTypeNames) == static_cast<size_t>(FilterType::Count));
 static_assert(std::size(kFilterTypeShortNames) == static_cast<size_t>(FilterType::Count));
-const char *const kDivisionNames[] = {"4/1D",  "4/1",  "4/1T",  "2/1D",  "2/1",  "2/1T",  "1/1D",
-                                      "1/1",   "1/1T", "1/2D",  "1/2",   "1/2T", "1/4D",  "1/4",
-                                      "1/4T",  "1/8D", "1/8",   "1/8T",  "1/16D", "1/16", "1/16T",
-                                      "1/32D", "1/32", "1/32T", "1/64D", "1/64",  "1/64T"};
-static_assert(std::size(kDivisionNames) == static_cast<size_t>(kDivisions));
+// From kSlowestDivision: a division's name is at its number - kSlowestDivision.
+const char *const kDivisionNames[] = {"8/1",   "8/1T",  "4/1D",  "4/1",  "4/1T",  "2/1D",  "2/1",  "2/1T",
+                                      "1/1D",  "1/1",   "1/1T",  "1/2D", "1/2",   "1/2T",  "1/4D", "1/4",
+                                      "1/4T",  "1/8D",  "1/8",   "1/8T", "1/16D", "1/16",  "1/16T", "1/32D",
+                                      "1/32",  "1/32T", "1/64D", "1/64", "1/64T"};
+static_assert(std::size(kDivisionNames) == static_cast<size_t>(kDivisions - kSlowestDivision));
 constexpr Str kClipModeNames[] = {Str::ClipHard,   Str::ClipSoft,     Str::ClipAsymmetric, Str::ClipCubic,
-                                  Str::ClipGentle, Str::ClipSineFold, Str::ClipFold,       Str::ClipCustom};
+                                  Str::ClipGentle, Str::ClipSineFold, Str::ClipFold,       Str::ClipCustom,
+                                  Str::ClipStack};
 static_assert(std::size(kClipModeNames) == static_cast<size_t>(ClipMode::Count));
 constexpr Str kPeqTypeNames[] = {Str::PeqPeak,   Str::PeqLowShelf, Str::PeqHighShelf,
                                  Str::PeqLowCut, Str::PeqHighCut,  Str::PeqNotch};
@@ -56,13 +90,19 @@ constexpr Str kAmpMicNames[] = {Str::MicDynamic, Str::MicCondenser, Str::MicRibb
 static_assert(std::size(kAmpMicNames) == static_cast<size_t>(AmpMic::Count));
 constexpr Str kRouteModeNames[] = {Str::RoutePhase, Str::RouteLinearFm, Str::RouteExpFm, Str::RouteRing};
 static_assert(std::size(kRouteModeNames) == static_cast<size_t>(RouteMode::Count));
+constexpr Str kKeyCurveNames[] = {Str::KeyCurveLinear, Str::KeyCurveExp};
+constexpr Str kOpEnvModeNames[] = {Str::EnvModeAdsr, Str::EnvModeCurve, Str::EnvModeRates};
+static_assert(std::size(kOpEnvModeNames) == static_cast<size_t>(OpEnvMode::Count));
+constexpr Str kFeedbackModeNames[] = {Str::FeedbackSmooth, Str::FeedbackDx7};
+static_assert(std::size(kFeedbackModeNames) == static_cast<size_t>(FeedbackMode::Count));
+static_assert(std::size(kKeyCurveNames) == static_cast<size_t>(KeyCurve::Count));
 constexpr Str kFxNames[] = {Str::FxEmpty,     Str::FxShaper,      Str::FxDelay,      Str::FxDjEq,
                             Str::FxParamEq,   Str::FxFilter,      Str::FxCompressor, Str::FxMultiComp,
                             Str::FxReverb,    Str::FxPhaser,      Str::FxFlanger,    Str::FxFreqShifter,
                             Str::FxDisperser, Str::FxWidener,   Str::FxMultiDyn,   Str::FxAmp,
-                            Str::FxUtility,   Str::FxChorus};
+                            Str::FxUtility,   Str::FxChorus,      Str::FxLoFi};
 static_assert(std::size(kFxNames) == static_cast<size_t>(FxType::Count));
-constexpr Str kSourceTypeNames[] = {Str::SourceEmpty, Str::SourceLfo, Str::SourceEnvelope, Str::SourceRandom,
+constexpr Str kSourceTypeNames[] = {Str::SourceEmpty, Str::SourceLfo,   Str::SourceEnvelope, Str::SourceRandom,
                                     Str::SourceMidi,  Str::SourceCurve, Str::SourceFollower};
 constexpr Str kMidiInputNames[] = {Str::MidiInputCc, Str::MidiInputPressure, Str::MidiInputSlide};
 static_assert(std::size(kMidiInputNames) == static_cast<size_t>(MidiInput::Count));
@@ -128,6 +168,7 @@ std::string letter(int op) {
 // A source as hosts name its fields ("Mod 3", "Macro 2", "Note"), or None for -1: an Aux param's value text.
 std::string auxSourceName(int source) {
     return source < 0             ? std::string(tr(Str::ValueNone))
+           : isOpSource(source) ? trf(Str::ParamOp, {letter(source - kOpSource)})
            : isBend(source)     ? std::string(tr(Str::ParamBendSource))
            : isVelocity(source) ? std::string(tr(Str::ParamVelocitySource))
            : isWheel(source)    ? std::string(tr(Str::ParamModWheel))
@@ -148,7 +189,7 @@ void buildTable(ParamTable &t) {
         // slots are bypassed there and the chain order is set by dragging; hosts aren't given them (see
         // hostParamCount()).
         const bool shape = kind == ParamKind::ShapeCount || kind == ParamKind::ShapePoint ||
-                           kind == ParamKind::SlotBypass || kind == ParamKind::SlotAux;
+                           kind == ParamKind::SlotBypass || kind == ParamKind::SlotAux || kind == ParamKind::SeqBars;
         const bool wiring = kind == ParamKind::ModTarget || kind == ParamKind::FxType ||
                             kind == ParamKind::SourceType || kind == ParamKind::FxOrder ||
                             kind == ParamKind::FxPosition || kind == ParamKind::FxPort;
@@ -158,7 +199,8 @@ void buildTable(ParamTable &t) {
             flags |= CLAP_PARAM_IS_HIDDEN;
         if (isStepped(kind))
             flags |= CLAP_PARAM_IS_STEPPED;
-        if (!shape && (!isStepped(kind) || kind == ParamKind::Ratio || modulatedInSteps(index)))
+        if (!shape && !isNeverModulated(index) &&
+            (!isStepped(kind) || kind == ParamKind::Ratio || modulatedInSteps(index)))
             flags |= CLAP_PARAM_IS_MODULATABLE;
         // The effects, the macros, the note source's and the mod wheel's are shared by all voices.
         if ((flags & CLAP_PARAM_IS_MODULATABLE) && index < kVoiceParamCount)
@@ -167,9 +209,12 @@ void buildTable(ParamTable &t) {
             kind == ParamKind::FilterSlope || kind == ParamKind::Toggle || kind == ParamKind::SyncDivision ||
             kind == ParamKind::ClipMode || kind == ParamKind::FxType || kind == ParamKind::SourceType ||
             kind == ParamKind::PeqType || kind == ParamKind::ReverbType || kind == ParamKind::MidiInput ||
-            kind == ParamKind::FollowInput ||
             kind == ParamKind::RouteMode || kind == ParamKind::AmpModel || kind == ParamKind::AmpCab ||
-            kind == ParamKind::AmpMic || kind == ParamKind::AmpOversampling || kind == ParamKind::OpWarp)
+            kind == ParamKind::AmpMic || kind == ParamKind::AmpOversampling || kind == ParamKind::OpWarp ||
+            kind == ParamKind::UniCurve || kind == ParamKind::UniPan || kind == ParamKind::MorphMode ||
+            kind == ParamKind::SeqPattern || kind == ParamKind::SeqPlay || kind == ParamKind::SeqRate ||
+            kind == ParamKind::SeqOrder || kind == ParamKind::KeyCurve || kind == ParamKind::FeedbackMode ||
+            kind == ParamKind::OpEnvMode || kind == ParamKind::FollowInput)
             flags |= CLAP_PARAM_IS_ENUM;
         t[index] = {idOfIndex(index), std::move(name), std::move(module), kind, min, max, def, flags};
     };
@@ -315,7 +360,7 @@ void buildTable(ParamTable &t) {
         add(paramIndex(op, OpParam::Unison), name + " " + tr(Str::ParamUnison), module, ParamKind::Count, 1.0,
             kMaxUnison, 1.0);
         add(paramIndex(op, OpParam::UnisonDetune), name + " " + tr(Str::ParamUnisonDetune), module,
-            ParamKind::CentsAmount, 0.0, 100.0, 20.0);
+            ParamKind::UnisonDetune, 0.0, 1.0, normFromUnisonDetune(kDefaultUnisonDetune));
         add(paramIndex(op, OpParam::UnisonSpread), name + " " + tr(Str::ParamUnisonSpread), module,
             ParamKind::Percent, 0.0, 1.0, 0.5);
         add(paramIndex(op, OpParam::PhaseRandom), name + " " + tr(Str::ParamPhaseRandom), module, ParamKind::Percent,
@@ -337,6 +382,82 @@ void buildTable(ParamTable &t) {
             static_cast<double>(OpWarp::Count) - 1.0, 0.0);
         add(paramIndex(op, OpParam::WarpAmount), name + " " + tr(Str::ParamWarpAmount), module,
             ParamKind::BipolarPercent, -1.0, 1.0, 0.0);
+        // The unison copies spread evenly in pitch, all as loud, as they always did, and sit apart: copies next to each
+        // other in pitch on opposite sides (a state from before these loads Ramp, as it played; see readParams()).
+        add(paramIndex(op, OpParam::UnisonCurve), name + " " + tr(Str::ParamUnisonCurve), module, ParamKind::UniCurve,
+            0.0, static_cast<double>(UniCurve::Count) - 1.0, 0.0);
+        add(paramIndex(op, OpParam::UnisonPan), name + " " + tr(Str::ParamUnisonPan), module, ParamKind::UniPan, 0.0,
+            static_cast<double>(UniPan::Count) - 1.0, static_cast<double>(UniPan::Alternate));
+        add(paramIndex(op, OpParam::UnisonBlend), name + " " + tr(Str::ParamUnisonBlend), module, ParamKind::Percent,
+            0.0, 1.0, 0.0);
+        // Its drawn envelope: off (its AHDSR plays), in Sustain looping the whole shape, a second long, unsynced (on
+        // quarter notes once synced). The editor's alone, as the drawn shapes are; its Length still takes modulation.
+        auto hidden = [&](OpParam f, Str label, ParamKind kind, double min, double max, double def) {
+            add(paramIndex(op, f), name + " " + tr(label), module, kind, min, max, def);
+            t[paramIndex(op, f)].flags |= CLAP_PARAM_IS_HIDDEN;
+        };
+        hidden(OpParam::EnvMode, Str::ParamEnvMode, ParamKind::OpEnvMode, 0.0, static_cast<double>(OpEnvMode::Count) - 1.0,
+               0.0);
+        hidden(OpParam::EnvSustain, Str::ParamEnvSustain, ParamKind::Toggle, 0.0, 1.0, 1.0);
+        hidden(OpParam::EnvLoopStart, Str::ParamEnvLoopStart, ParamKind::ShapePoint, 0.0, 1.0, 0.0);
+        hidden(OpParam::EnvLoopEnd, Str::ParamEnvLoopEnd, ParamKind::ShapePoint, 0.0, 1.0, 1.0);
+        hidden(OpParam::EnvLength, Str::ParamEnvLength, ParamKind::Time, 0.0, kMaxEnvNorm, normFromTime(1.0));
+        hidden(OpParam::EnvSync, Str::ParamEnvSync, ParamKind::Toggle, 0.0, 1.0, 0.0);
+        hidden(OpParam::EnvDivision, Str::ParamEnvDivision, ParamKind::SyncDivision, kSlowestDivision,
+               kDivisions - 1.0, kQuarter);
+        hidden(OpParam::EnvSlew, Str::ParamEnvSlew, ParamKind::TimeOrOff, 0.0, kMaxSlewNorm, 0.0);
+        // Its Rate/Level envelope as the DX7's INIT VOICE has it: at once to full, held there, at once to nothing.
+        const Str rateNames[] = {Str::ParamEnvRate1, Str::ParamEnvRate2, Str::ParamEnvRate3, Str::ParamEnvRate4};
+        const Str levelNames[] = {Str::ParamEnvLevel1, Str::ParamEnvLevel2, Str::ParamEnvLevel3, Str::ParamEnvLevel4};
+        for (int k = 0; k < 4; ++k) {
+            hidden(static_cast<OpParam>(static_cast<int>(OpParam::EnvRate1) + k), rateNames[k], ParamKind::Dx7Value, 0.0,
+                   99.0, 99.0);
+            hidden(static_cast<OpParam>(static_cast<int>(OpParam::EnvLevel1) + k), levelNames[k], ParamKind::Dx7Value,
+                   0.0, 99.0, k < 3 ? 99.0 : 0.0);
+        }
+        hidden(OpParam::EnvRateScale, Str::ParamEnvRateScale, ParamKind::Dx7Value, 0.0, 7.0, 0.0);
+        // The DX7's output level its envelope's levels are on (0-127 on its scaled level, shown as 0-99), and how far
+        // amp modulation turns it down at the LFO's trough, in dB (a slot moves it). Both are knobs in the Rate/Level
+        // envelope's mode, and hosts are given them.
+        add(paramIndex(op, OpParam::EnvOut), name + " " + tr(Str::ParamEnvOut), module, ParamKind::Dx7Level, 0.0,
+            127.0, 127.0);
+        // What was the DX7's velocity sensitivity, which the velocity source's curve took over: kept for its id, it
+        // does nothing and hosts don't see it.
+        add(paramIndex(op, OpParam::RetiredEnvVel), name + " " + tr(Str::ParamRetired), module, ParamKind::Count, 0.0,
+            7.0, 0.0);
+        t[paramIndex(op, OpParam::RetiredEnvVel)].flags = CLAP_PARAM_IS_HIDDEN;
+        add(paramIndex(op, OpParam::EnvAtten), name + " " + tr(Str::ParamEnvAtten), module, ParamKind::Decibel, 0.0,
+            96.0, 0.0);
+        // Keyboard level scaling, off to begin with: no depth either side, so the operator plays every key as set (see
+        // keyScaleDb()).
+        add(paramIndex(op, OpParam::KeyBreak), name + " " + tr(Str::ParamKeyBreak), module, ParamKind::NotePitch, 0.0,
+            127.0, kDefaultKeyBreak);
+        add(paramIndex(op, OpParam::KeyLeftDepth), name + " " + tr(Str::ParamKeyLeftDepth), module,
+            ParamKind::KeyDepth, -kMaxKeyDepthDb, kMaxKeyDepthDb, 0.0);
+        add(paramIndex(op, OpParam::KeyRightDepth), name + " " + tr(Str::ParamKeyRightDepth), module,
+            ParamKind::KeyDepth, -kMaxKeyDepthDb, kMaxKeyDepthDb, 0.0);
+        add(paramIndex(op, OpParam::KeyLeftCurve), name + " " + tr(Str::ParamKeyLeftCurve), module,
+            ParamKind::KeyCurve, 0.0, static_cast<double>(KeyCurve::Count) - 1.0, 0.0);
+        add(paramIndex(op, OpParam::KeyRightCurve), name + " " + tr(Str::ParamKeyRightCurve), module,
+            ParamKind::KeyCurve, 0.0, static_cast<double>(KeyCurve::Count) - 1.0, 0.0);
+        // Its shape, as a freeform shape is laid out: up from nothing to full in a tenth of its time, then down to
+        // nothing again by its end.
+        {
+            const int base = opEnvShapeIndex(op);
+            const std::string shape = name + " " + tr(Str::ParamEnvShape);
+            add(base, shape + " " + tr(Str::ParamPoints), module, ParamKind::ShapeCount, 2.0, kMaxShapePoints, 3.0);
+            const double defaults[3][2] = {{0.0, -1.0}, {0.1, 1.0}, {1.0, -1.0}};
+            for (int point = 0; point < kMaxShapePoints; ++point) {
+                const std::string n = shape + " " + std::to_string(point + 1);
+                const bool used = point < 3;
+                add(shapeFieldIndex(base, point, PointField::X), n + " X", module, ParamKind::ShapePoint, 0.0, 1.0,
+                    used ? defaults[point][0] : 1.0);
+                add(shapeFieldIndex(base, point, PointField::Y), n + " Y", module, ParamKind::ShapePoint, -1.0, 1.0,
+                    used ? defaults[point][1] : -1.0);
+                add(shapeFieldIndex(base, point, PointField::Curve), n + " " + tr(Str::ParamCurve), module,
+                    ParamKind::ShapePoint, -1.0, 1.0, 0.0);
+            }
+        }
         // The Custom wave starts as a sine: the first partial alone, of 32.
         add(partialCountIndex(op), name + " " + tr(Str::ParamPartials), module, ParamKind::ShapeCount,
             kPartialCounts[0], kPartials, kDefaultPartials);
@@ -390,6 +511,12 @@ void buildTable(ParamTable &t) {
             1.0, 0.0);
         add(paramIndex(filter, FilterParam::Slope), name + " " + tr(Str::ParamSlope), module, ParamKind::FilterSlope,
             0.0, kFilterSlopes - 1.0, d.slope);
+        add(paramIndex(filter, FilterParam::Vowel), name + " " + tr(Str::ParamVowel), module, ParamKind::Percent, 0.0,
+            1.0, 0.0);
+        add(paramIndex(filter, FilterParam::Morph), name + " " + tr(Str::ParamMorph), module, ParamKind::Percent, 0.0,
+            1.0, 0.0);
+        add(paramIndex(filter, FilterParam::MorphMode), name + " " + tr(Str::ParamMorphMode), module,
+            ParamKind::MorphMode, 0.0, static_cast<double>(MorphMode::Count) - 1.0, 0.0);
         add(paramIndex(filter, FilterParam::Enabled), name + " " + tr(Str::ParamOn), module, ParamKind::Toggle, 0.0,
             1.0, 0.0);
         add(paramIndex(filter, FilterParam::Mix), name + " " + tr(Str::ParamMix), module, ParamKind::Percent, 0.0, 1.0,
@@ -439,6 +566,8 @@ void buildTable(ParamTable &t) {
             add(shaperShaperIndex(shaper, to),
                 to == shaper ? trf(Str::ParamOpFeedback, {tag}) : tag + " → S" + std::to_string(to + 1),
                 tr(Str::ModuleMatrix), ParamKind::Percent, 0.0, 1.0, 0.0);
+        add(paramIndex(shaper, ShaperParam::Stack), name + " " + tr(Str::ParamStack), module, ParamKind::Count, 1.0,
+            kMaxShaperStack, 1.0);
         const int base = shaperCurveCountIndex(shaper);
         add(base, name + " " + tr(Str::ParamCurve) + " " + tr(Str::ParamPoints), module, ParamKind::ShapeCount, 2.0,
             kMaxShapePoints, 3.0);
@@ -553,9 +682,25 @@ void buildTable(ParamTable &t) {
         add(paramIndex(BendParam::Bipolar), bend + " " + tr(Str::ParamBipolar), bend, ParamKind::Toggle, 0.0, 1.0, 1.0);
     }
 
-    // Every slot of every source has an aux, an Amount and a curve, and those of the sources under the keyboard their bypass.
+    // The operators start mapped to nothing, bipolar like an LFO: their outputs swing about nothing.
+    for (int op = 0; op < kOps; ++op) {
+        const std::string name = trf(Str::ParamOp, {letter(op)});
+        const std::string module = tr(Str::ModuleModulation) + ("/" + name);
+        for (int slot = 0; slot < kSlots; ++slot) {
+            const std::string n = std::to_string(slot + 1);
+            add(slotTargetIndex(kOpSource + op, slot), name + " " + trf(Str::ParamTarget, {n}), module,
+                ParamKind::ModTarget, 0.0, kMaxParamId + 1.0, 0.0);
+            add(slotAmountIndex(kOpSource + op, slot), name + " " + trf(Str::ParamAmount, {n}), module,
+                ParamKind::BipolarPercent, -1.0, 1.0, 0.0);
+        }
+        add(paramIndex(op, OpSourceParam::Bipolar), name + " " + tr(Str::ParamBipolar), module, ParamKind::Toggle, 0.0,
+            1.0, 1.0);
+    }
+
+    // Every slot of every source has an aux, an Amount, a curve and an aux depth, and those of the sources under the keyboard their bypass.
     for (int source = 0; source < kAllSources; ++source) {
-        const std::string name = isBend(source)       ? tr(Str::ParamBendSource)
+        const std::string name = isOpSource(source)   ? trf(Str::ParamOp, {letter(source - kOpSource)})
+                                 : isBend(source)     ? tr(Str::ParamBendSource)
                                  : isVelocity(source) ? tr(Str::ParamVelocitySource)
                                  : isWheel(source)  ? tr(Str::ParamModWheel)
                                  : isNote(source)   ? tr(Str::ParamNote)
@@ -573,22 +718,29 @@ void buildTable(ParamTable &t) {
                 0.0, 1.0, 1.0);
             add(slotCurveIndex(source, slot), name + " " + trf(Str::ParamSlotCurve, {n}), module,
                 ParamKind::BipolarPercent, -1.0, 1.0, 0.0); // a straight line
+            add(slotAuxDepthIndex(source, slot), name + " " + trf(Str::ParamAuxDepth, {n}), module, ParamKind::Percent,
+                0.0, 1.0, 1.0); // the aux scaling it all the way
             if (isStripSource(source)) // the places' bypasses come with their other fields
                 add(slotBypassIndex(source, slot), name + " " + trf(Str::ParamBypass, {n}), module,
                     ParamKind::SlotBypass, 0.0, 1.0, 0.0);
         }
     }
 
-    // Every route into an operator starts as phase modulation. Feedback is always that: its field is hidden.
+    // Every route into an operator starts as phase modulation. Feedback is always that: its field (hidden, the editor's
+    // alone, as it always was) is its FeedbackMode instead, Smooth to begin with, as it always played.
     for (int from = 0; from < kRouteSources; ++from) {
         const std::string tag = from < kOps                ? letter(from)
                                 : from < kOps + kFilters ? "F" + std::to_string(from - kOps + 1)
                                                           : "S" + std::to_string(from - kOps - kFilters + 1);
         for (int to = 0; to < kOps; ++to) {
+            if (from == to) {
+                add(routeModeIndex(from, to), trf(Str::ParamFeedbackMode, {letter(from)}), tr(Str::ModuleMatrix),
+                    ParamKind::FeedbackMode, 0.0, static_cast<double>(FeedbackMode::Count) - 1.0, 0.0);
+                t[routeModeIndex(from, to)].flags = CLAP_PARAM_IS_HIDDEN;
+                continue;
+            }
             add(routeModeIndex(from, to), trf(Str::ParamRouteMode, {tag + " → " + letter(to)}), tr(Str::ModuleMatrix),
                 ParamKind::RouteMode, 0.0, static_cast<double>(RouteMode::Count) - 1.0, 0.0);
-            if (from == to)
-                t[routeModeIndex(from, to)].flags = CLAP_PARAM_IS_HIDDEN;
         }
     }
 
@@ -670,6 +822,10 @@ void buildTable(ParamTable &t) {
         fx(FxParam::FilterDrive, tr(Str::ParamFilterDrive), ParamKind::Percent, 0.0, 1.0, 0.0);
         fx(FxParam::FilterMix, tr(Str::ParamFilterMix), ParamKind::Percent, 0.0, 1.0, 1.0);
         fx(FxParam::FilterKeyTrack, tr(Str::ParamFilterKeyTrack), ParamKind::Percent, 0.0, 1.0, 0.0);
+        fx(FxParam::FilterVowel, tr(Str::ParamFilterVowel), ParamKind::Percent, 0.0, 1.0, 0.0);
+        fx(FxParam::FilterMorph, tr(Str::ParamFilterMorph), ParamKind::Percent, 0.0, 1.0, 0.0);
+        fx(FxParam::FilterMorphMode, tr(Str::ParamFilterMorphMode), ParamKind::MorphMode, 0.0,
+           static_cast<double>(MorphMode::Count) - 1.0, 0.0);
 
         fx(FxParam::CompThreshold, tr(Str::ParamCompThreshold), ParamKind::Decibel, -60.0, 0.0, -18.0);
         fx(FxParam::CompRatio, tr(Str::ParamCompRatio), ParamKind::CompRatio, 1.0, 20.0, 4.0);
@@ -756,6 +912,27 @@ void buildTable(ParamTable &t) {
         fx(FxParam::DisperserStages, tr(Str::ParamDisperserStages), ParamKind::Count, 1.0, kMaxDisperserStages, 8.0);
         fx(FxParam::DisperserPinch, tr(Str::ParamDisperserPinch), ParamKind::Percent, 0.0, 1.0, 0.5);
         fx(FxParam::DisperserMix, tr(Str::ParamDisperserMix), ParamKind::Percent, 0.0, 1.0, 1.0);
+        // Its later fields start where they leave it as it came: tracking nothing, each all-pass on every sample.
+        fx(FxParam::DisperserKeyTrack, tr(Str::ParamDisperserKeyTrack), ParamKind::Percent, 0.0, 1.0, 0.0);
+        fx(FxParam::DisperserStretch, tr(Str::ParamDisperserStretch), ParamKind::Count, 1.0, kMaxDisperserStretch, 1.0);
+        // The later fields of the others start where they leave them as they came, but the Lo-Fi's, which is new:
+        // 8 bits at 12 kHz, half smoothed.
+        fx(FxParam::ReverbLowCut, tr(Str::ParamReverbLowCut), ParamKind::CutoffOrOff, 0.0, normFromCutoff(1000.0), 0.0);
+        fx(FxParam::ReverbHighCut, tr(Str::ParamReverbHighCut), ParamKind::Cutoff, normFromCutoff(1000.0), 1.0, 1.0);
+        fx(FxParam::ReverbDiffusion, tr(Str::ParamReverbDiffusion), ParamKind::Percent, 0.0, 1.0, 1.0);
+        fx(FxParam::DelayDuck, tr(Str::ParamDelayDuck), ParamKind::Percent, 0.0, 1.0, 0.0);
+        fx(FxParam::ShaperTone, tr(Str::ParamShaperTone), ParamKind::BipolarPercent, -1.0, 1.0, 0.0);
+        fx(FxParam::ShaperOversampling, tr(Str::ParamShaperOversampling), ParamKind::AmpOversampling, 1.0,
+           kAmpOversamplings - 1.0, 1.0);
+        fx(FxParam::CompDetectorHp, tr(Str::ParamCompDetectorHp), ParamKind::CutoffOrOff, 0.0, normFromCutoff(500.0),
+           0.0);
+        fx(FxParam::FlangerThroughZero, tr(Str::ParamFlangerThroughZero), ParamKind::Toggle, 0.0, 1.0, 0.0);
+        fx(FxParam::PhaserSpread, tr(Str::ParamPhaserSpread), ParamKind::Percent, 0.0, 1.0, 0.0);
+        fx(FxParam::LoFiBits, tr(Str::ParamLoFiBits), ParamKind::Count, 1.0, kMaxLoFiBits, 8.0);
+        fx(FxParam::LoFiRate, tr(Str::ParamLoFiRate), ParamKind::Cutoff, normFromCutoff(200.0), 1.0,
+           normFromCutoff(12000.0));
+        fx(FxParam::LoFiSmooth, tr(Str::ParamLoFiSmooth), ParamKind::Percent, 0.0, 1.0, 0.5);
+        fx(FxParam::LoFiMix, tr(Str::ParamLoFiMix), ParamKind::Percent, 0.0, 1.0, 1.0);
 
         // Wide from the start, the lows left in the middle: the sides above 150 Hz, half in.
         fx(FxParam::WidenerSize, tr(Str::ParamWidenerSize), ParamKind::Percent, 0.0, 1.0, 0.5);
@@ -816,6 +993,7 @@ void buildTable(ParamTable &t) {
         fx(FxParam::ChorusMix, tr(Str::ParamChorusMix), ParamKind::Percent, 0.0, 1.0, 0.5);
         fx(FxParam::ChorusVoices, tr(Str::ParamChorusVoices), ParamKind::Count, kMinChorusVoices, kMaxChorusVoices,
            3.0);
+        fx(FxParam::ShaperStack, tr(Str::ParamShaperStack), ParamKind::Count, 1.0, kMaxShaperStack, 1.0);
         // Synced, two bars a sweep.
         fx(FxParam::FlangerSync, tr(Str::ParamFlangerSync), ParamKind::Toggle, 0.0, 1.0, 0.0);
         fx(FxParam::FlangerDivision, tr(Str::ParamFlangerDivision), ParamKind::SyncDivision, 0.0, kDivisions - 1.0,
@@ -854,7 +1032,8 @@ void buildTable(ParamTable &t) {
         field(SourceParam::Rate, tr(Str::ParamRate), ParamKind::SweepRate, 0.0, 1.0, normFromRate(2.0));
         field(SourceParam::Sync, tr(Str::ParamSync), ParamKind::Toggle, 0.0, 1.0,
             1.0); // an LFO starts on quarter notes
-        field(SourceParam::Division, tr(Str::ParamDivision), ParamKind::SyncDivision, 0.0, kDivisions - 1.0, kQuarter);
+        field(SourceParam::Division, tr(Str::ParamDivision), ParamKind::SyncDivision, kSlowestDivision,
+              kDivisions - 1.0, kQuarter); // down to 8/1, where the effects stop at 4/1D
         field(SourceParam::Free, tr(Str::ParamFree), ParamKind::Toggle, 0.0, 1.0, 0.0);
         field(SourceParam::Unipolar, tr(Str::ParamUnipolar), ParamKind::Toggle, 0.0, 1.0, 0.0);
         field(SourceParam::OneShot, tr(Str::ParamOneShot), ParamKind::Toggle, 0.0, 1.0, 0.0);
@@ -882,6 +1061,13 @@ void buildTable(ParamTable &t) {
         field(SourceParam::MidiInput, tr(Str::ParamInput), ParamKind::MidiInput, 0.0,
               static_cast<double>(MidiInput::Count) - 1.0, 0.0);
         field(SourceParam::Anchor, tr(Str::ParamAnchor), ParamKind::Toggle, 0.0, 1.0, 0.0);
+        // A Curve's Sustain, off, and its loop region, the whole curve, so it plays as it did before it had them. The
+        // region's ends are drawn in the editor, as the shape's points are: hidden, and never modulated.
+        field(SourceParam::CurveSustain, tr(Str::ParamCurveSustain), ParamKind::Toggle, 0.0, 1.0, 0.0);
+        field(SourceParam::LoopStart, tr(Str::ParamCurveLoopStart), ParamKind::ShapePoint, 0.0, 1.0, 0.0);
+        field(SourceParam::LoopEnd, tr(Str::ParamCurveLoopEnd), ParamKind::ShapePoint, 0.0, 1.0, 1.0);
+        field(SourceParam::CurveSlew, tr(Str::ParamSlew), ParamKind::TimeOrOff, 0.0, kMaxSlewNorm, 0.0); // Off
+        field(SourceParam::Global, tr(Str::ParamGlobal), ParamKind::Toggle, 0.0, 1.0, 0.0); // off: as it ran
         // A Follower's: the voice's OUT, at its level as it is, by its peaks, nothing cut. Its Attack and Release are
         // an envelope's; the editor adds one with them at 5 ms and 150 ms (see addSource()).
         field(SourceParam::FollowInput, tr(Str::ParamInput), ParamKind::FollowInput, 0.0,
@@ -910,6 +1096,121 @@ void buildTable(ParamTable &t) {
         for (int slot = 0; slot < kSlots; ++slot)
             add(slotBypassIndex(source, slot), name + " " + trf(Str::ParamBypass, {std::to_string(slot + 1)}), module,
                 ParamKind::SlotBypass, 0.0, 1.0, 0.0);
+    }
+
+    // The sequencer starts off, its patterns empty and a bar long, a new note at velocity 100. Its settings are plain
+    // automation, not modulated; its root, scale, patterns' lengths and loops and its notes are set in the editor only.
+    {
+        const char *const seq = tr(Str::ModuleSequencer);
+        auto setting = [&](SeqParam p, Str name, ParamKind kind, double min, double max, double def) {
+            add(paramIndex(p), tr(name), seq, kind, min, max, def);
+            t[paramIndex(p)].flags &= ~static_cast<clap_param_info_flags>(
+                CLAP_PARAM_IS_MODULATABLE | CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID | CLAP_PARAM_IS_MODULATABLE_PER_KEY);
+        };
+        setting(SeqParam::Enabled, Str::ParamSeqOn, ParamKind::Toggle, 0.0, 1.0, 0.0);
+        setting(SeqParam::Pattern, Str::ParamSeqPattern, ParamKind::SeqPattern, 0.0, kSeqPatterns - 1.0, 0.0);
+        setting(SeqParam::Play, Str::ParamSeqPlay, ParamKind::SeqPlay, 0.0, static_cast<double>(SeqPlay::Count) - 1.0,
+                static_cast<double>(SeqPlay::Key));
+        setting(SeqParam::Rate, Str::ParamSeqSpeed, ParamKind::SeqRate, 0.0, static_cast<double>(SeqRate::Count) - 1.0,
+                static_cast<double>(SeqRate::Sixteenth));
+        setting(SeqParam::Swing, Str::ParamSeqSwing, ParamKind::Percent, 0.5, 0.75, 0.5);
+        setting(SeqParam::Gate, Str::ParamSeqGate, ParamKind::Percent, 0.05, 2.0, 1.0);
+        setting(SeqParam::Velocity, Str::ParamSeqVelocity, ParamKind::Percent, 0.0, 1.0, 1.0);
+        setting(SeqParam::Humanize, Str::ParamSeqHumanize, ParamKind::Percent, 0.0, 1.0, 0.0);
+        for (int k = 0; k < kSeqFeelCount; ++k) // a host's modulation too, shared by every note (see isSeqFeel())
+            t[seqFeelIndex(k)].flags |= CLAP_PARAM_IS_MODULATABLE;
+        setting(SeqParam::Octave, Str::ParamSeqOctave, ParamKind::Count, -3.0, 3.0, 0.0);
+        setting(SeqParam::Transpose, Str::ParamSeqTranspose, ParamKind::Semitones, -24.0, 24.0, 0.0);
+        setting(SeqParam::Order, Str::ParamSeqOrder, ParamKind::SeqOrder, 0.0,
+                static_cast<double>(SeqOrder::Count) - 1.0, 0.0);
+        setting(SeqParam::Root, Str::ParamSeqRoot, ParamKind::ShapeCount, 0.0, 127.0, 60.0);
+        setting(SeqParam::Scale, Str::ParamSeqScale, ParamKind::ShapeCount, 0.0,
+                static_cast<double>(SeqScale::Count) - 1.0, 0.0);
+        for (int pattern = 0; pattern < kSeqPatterns; ++pattern) {
+            const std::string name = trf(Str::ParamSeqPatternName, {kSeqPatternNames[pattern]});
+            const std::string module = std::string(seq) + "/" + name;
+            add(paramIndex(pattern, SeqPatternParam::Length), name + " " + tr(Str::ParamSeqLength), module,
+                ParamKind::SeqBars, 1.0, kSeqBars, 1.0);
+            add(paramIndex(pattern, SeqPatternParam::LoopStart), name + " " + tr(Str::ParamSeqLoopStart), module,
+                ParamKind::ShapeCount, 0.0, kSeqMaxSteps - 1.0, 0.0);
+            add(paramIndex(pattern, SeqPatternParam::LoopEnd), name + " " + tr(Str::ParamSeqLoopEnd), module,
+                ParamKind::ShapeCount, 0.0, kSeqMaxSteps, 0.0);
+            for (int slot = 0; slot < kSeqNotes; ++slot) {
+                const std::string n = name + " " + trf(Str::ParamSeqNote, {std::to_string(slot + 1)}) + " ";
+                auto field = [&](SeqNoteParam f, Str label, ParamKind kind, double min, double max, double def) {
+                    add(seqNoteIndex(pattern, slot, f), n + tr(label), module, kind, min, max, def);
+                };
+                field(SeqNoteParam::Start, Str::ParamSeqNoteStart, ParamKind::ShapePoint, 0.0, kSeqMaxSteps, 0.0);
+                field(SeqNoteParam::Length, Str::ParamSeqNoteLength, ParamKind::ShapePoint, 0.0, kSeqMaxSteps, 0.0);
+                field(SeqNoteParam::Pitch, Str::ParamSeqNotePitch, ParamKind::ShapeCount, 0.0, 127.0, 60.0);
+                field(SeqNoteParam::Velocity, Str::ParamSeqNoteVelocity, ParamKind::ShapePoint, 0.0, 1.0,
+                      100.0 / 127.0);
+                field(SeqNoteParam::Chance, Str::ParamSeqNoteChance, ParamKind::ShapePoint, 0.0, 1.0, 1.0);
+                field(SeqNoteParam::Slide, Str::ParamSeqNoteSlide, ParamKind::ShapeCount, 0.0, 1.0, 0.0);
+                field(SeqNoteParam::Mute, Str::ParamSeqNoteMute, ParamKind::ShapeCount, 0.0, 1.0, 0.0);
+                // Its bend, none to begin with.
+                const std::string b = n + tr(Str::ParamSeqNoteBend) + " ";
+                add(seqNoteBendCountIndex(pattern, slot), b + tr(Str::ParamPoints), module, ParamKind::ShapeCount, 0.0,
+                    kSeqNoteBendPoints, 0.0);
+                for (int point = 0; point < kSeqNoteBendPoints; ++point) {
+                    const std::string at = b + std::to_string(point + 1) + " ";
+                    add(seqNoteBendIndex(pattern, slot, point, PointField::X), at + "X", module, ParamKind::ShapePoint,
+                        0.0, kSeqMaxSteps, 0.0);
+                    add(seqNoteBendIndex(pattern, slot, point, PointField::Y), at + "Y", module, ParamKind::ShapePoint,
+                        -kSeqMaxNoteBend, kSeqMaxNoteBend, 0.0);
+                    add(seqNoteBendIndex(pattern, slot, point, PointField::Curve), at + tr(Str::ParamCurve), module,
+                        ParamKind::ShapePoint, -1.0, 1.0, 0.0);
+                }
+            }
+            // Its curves, empty to begin with.
+            for (int c = 0; c < kSeqCurves; ++c) {
+                const SeqCurve curve = static_cast<SeqCurve>(c);
+                const std::string label = curve == SeqCurve::Bend       ? std::string(tr(Str::ParamSeqBendCurve))
+                                          : curve == SeqCurve::ModWheel ? std::string(tr(Str::ParamSeqWheelCurve))
+                                                                        : trf(Str::ParamSeqMacroCurve,
+                                                                              {std::to_string(seqCurveMacro(curve) + 1)});
+                const std::string n = name + " " + label + " ";
+                add(seqCurveCountIndex(pattern, curve), n + tr(Str::ParamPoints), module, ParamKind::ShapeCount, 0.0,
+                    kSeqCurvePoints, 0.0);
+                for (int point = 0; point < kSeqCurvePoints; ++point) {
+                    const std::string at = n + std::to_string(point + 1) + " ";
+                    add(seqCurveIndex(pattern, curve, point, PointField::X), at + "X", module, ParamKind::ShapePoint,
+                        0.0, kSeqMaxSteps, 0.0);
+                    add(seqCurveIndex(pattern, curve, point, PointField::Y), at + "Y", module, ParamKind::ShapePoint,
+                        -1.0, 1.0, 0.0);
+                    add(seqCurveIndex(pattern, curve, point, PointField::Curve), at + tr(Str::ParamCurve), module,
+                        ParamKind::ShapePoint, -1.0, 1.0, 0.0);
+                }
+            }
+        }
+    }
+
+    // The patch's own tuning: none to begin with (12-TET), and no keyboard mapping. Scala's reference with no mapping
+    // (degree 0 on middle C, at its 12-TET pitch), and a mapping's as a .kbm leaves them: every key, A4 at 440 Hz.
+    {
+        const std::string module = tr(Str::ModuleTuning);
+        auto field = [&](TuningParam f, Str label, ParamKind kind, double min, double max, double def) {
+            add(paramIndex(f), tr(label), module, kind, min, max, def);
+        };
+        field(TuningParam::Degrees, Str::ParamTuningDegrees, ParamKind::ShapeCount, 0.0, kMaxTuningDegrees, 0.0);
+        field(TuningParam::Middle, Str::ParamTuningMiddle, ParamKind::ShapeCount, 0.0, 127.0, kTuningMiddle);
+        field(TuningParam::RefKey, Str::ParamTuningRefKey, ParamKind::ShapeCount, 0.0, 127.0, kTuningMiddle);
+        field(TuningParam::RefHz, Str::ParamTuningRefHz, ParamKind::ShapePoint, kMinTuningHz, kMaxTuningHz,
+              kTuningMiddleHz);
+        field(TuningParam::MapOn, Str::ParamMapOn, ParamKind::ShapeCount, 0.0, 1.0, 0.0);
+        field(TuningParam::MapSize, Str::ParamMapSize, ParamKind::ShapeCount, 0.0, kMaxMapKeys, 0.0);
+        field(TuningParam::MapFirst, Str::ParamMapFirst, ParamKind::ShapeCount, 0.0, 127.0, 0.0);
+        field(TuningParam::MapLast, Str::ParamMapLast, ParamKind::ShapeCount, 0.0, 127.0, 127.0);
+        field(TuningParam::MapMiddle, Str::ParamMapMiddle, ParamKind::ShapeCount, 0.0, 127.0, kTuningMiddle);
+        field(TuningParam::MapRefKey, Str::ParamMapRefKey, ParamKind::ShapeCount, 0.0, 127.0, 69.0);
+        field(TuningParam::MapRefHz, Str::ParamMapRefHz, ParamKind::ShapePoint, kMinTuningHz, kMaxTuningHz, 440.0);
+        field(TuningParam::MapOctave, Str::ParamMapOctave, ParamKind::ShapeCount, 0.0, kMaxTuningDegrees, 0.0);
+        for (int degree = 0; degree < kMaxTuningDegrees; ++degree)
+            add(tuningDegreeIndex(degree), trf(Str::ParamTuningDegree, {std::to_string(degree + 1)}), module,
+                ParamKind::ShapePoint, -kMaxTuningCents, kMaxTuningCents, 0.0);
+        for (int entry = 0; entry < kMaxMapKeys; ++entry)
+            add(tuningMapIndex(entry), trf(Str::ParamMapEntry, {std::to_string(entry + 1)}), module,
+                ParamKind::ShapeCount, -1.0, kMaxMapDegree, 0.0);
     }
 }
 
@@ -980,6 +1281,14 @@ const char *warpName(OpWarp warp) {
     return nameAt(kWarpNames, static_cast<double>(warp));
 }
 
+const char *uniCurveName(UniCurve curve) {
+    return nameAt(kUniCurveNames, static_cast<double>(curve));
+}
+
+const char *uniPanName(UniPan pan) {
+    return nameAt(kUniPanNames, static_cast<double>(pan));
+}
+
 const char *filterTypeName(FilterType type) {
     return nameAt(kFilterTypeNames, static_cast<double>(type));
 }
@@ -989,7 +1298,7 @@ const char *filterTypeShortName(FilterType type) {
 }
 
 const char *divisionName(int division) {
-    return nameAt(kDivisionNames, division);
+    return nameAt(kDivisionNames, division - kSlowestDivision);
 }
 
 const char *lfoShapeName(LfoShape shape) {
@@ -1026,6 +1335,22 @@ const char *ampMicName(AmpMic mic) {
 
 const char *routeModeName(RouteMode mode) {
     return nameAt(kRouteModeNames, static_cast<double>(mode));
+}
+
+const char *morphModeName(MorphMode mode) {
+    return nameAt(kMorphModeNames, static_cast<double>(mode));
+}
+
+const char *seqScaleName(int scale) {
+    return nameAt(kSeqScaleNames, static_cast<double>(scale));
+}
+
+const char *seqRateName(int rate) {
+    return kSeqRateNames[std::clamp(rate, 0, static_cast<int>(SeqRate::Count) - 1)];
+}
+
+const char *seqPatternName(int pattern) {
+    return kSeqPatternNames[std::clamp(pattern, 0, kSeqPatterns - 1)];
 }
 
 const char *midiInputName(MidiInput input) {
@@ -1072,13 +1397,13 @@ const HostList &hostList() {
     static const std::unique_ptr<const HostList> list = [] {
         auto l = std::make_unique<HostList>();
         const ParamTable &table = paramTable();
-        // Every source's slots: what each modulates, its aux, curve and bypass are set in the editor; its depth and
+        // Every source's slots: what each modulates, its aux, curve, aux depth and bypass are set in the editor; its depth and
         // Amount hosts may automate (see hostParamCount()).
         std::vector<bool> wiring(kParamCount, false), kept(kParamCount, false);
         for (int source = 0; source < kAllSources; ++source)
             for (int s = 0; s < kSlots; ++s) {
                 for (int i : {slotTargetIndex(source, s), slotAuxIndex(source, s), slotCurveIndex(source, s),
-                              slotBypassIndex(source, s)})
+                              slotAuxDepthIndex(source, s), slotBypassIndex(source, s)})
                     wiring[i] = true;
                 kept[slotAmountIndex(source, s)] = kept[slotScaleIndex(source, s)] = true;
             }
@@ -1093,6 +1418,16 @@ const HostList &hostList() {
     }();
     return *list;
 }
+
+// The DX7's output level (0-99) for one of its scaled levels (0-127): 28 below the scaled level from 48 (level 20) up,
+// and the steep curve under it back (see RateEnvelope::scaledLevel()).
+double dx7OutputLevel(double scaled) {
+    if (scaled >= 48.0)
+        return std::min(scaled - 28.0, 99.0);
+    if (scaled <= 0.0)
+        return 0.0;
+    return 19.0 * std::pow(scaled / 46.0, 1.0 / 0.7);
+}
 } // namespace
 
 int hostParamCount() { return static_cast<int>(hostList().indexes.size()); }
@@ -1104,11 +1439,40 @@ int hostParamIndex(int hostIndex) {
 
 bool hostListed(int index) { return index >= 0 && index < kParamCount && hostList().host[index] >= 0; }
 
+int hostNamedMacro(int index) {
+    // By the names the table gives them: a macro's knob is named its number, and its other params start with it.
+    static const std::vector<int8_t> named = [] {
+        std::vector<int8_t> macros(kParamCount, -1);
+        const ParamTable &table = paramTable();
+        for (int macro = 0; macro < kMacros; ++macro) {
+            const std::string number = trf(Str::ParamMacro, {std::to_string(macro + 1)});
+            for (int h = 0; h < hostParamCount(); ++h) {
+                const int i = hostParamIndex(h);
+                const std::string &name = table[i].name;
+                if (name.compare(0, number.size(), number) == 0 &&
+                    (name.size() == number.size() || name[number.size()] == ' '))
+                    macros[i] = static_cast<int8_t>(macro);
+            }
+        }
+        return macros;
+    }();
+    return index >= 0 && index < kParamCount ? named[index] : -1;
+}
+
+std::string hostParamName(int index, const std::array<std::string, kMacros> &macroNames) {
+    const std::string &name = paramTable()[index].name;
+    const int macro = hostNamedMacro(index);
+    if (macro < 0 || macroNames[macro].empty())
+        return name;
+    return macroNames[macro] + name.substr(trf(Str::ParamMacro, {std::to_string(macro + 1)}).size());
+}
+
 bool isRetired(int index) {
     if (index < kOpBase || index >= kOpBase + kOps * kOpParamCount)
         return false;
     const auto field = static_cast<OpParam>((index - kOpBase) % kOpParamCount);
-    return field == OpParam::RetiredCoarse || field == OpParam::RetiredFine || field == OpParam::RetiredVelocity;
+    return field == OpParam::RetiredCoarse || field == OpParam::RetiredFine || field == OpParam::RetiredVelocity ||
+           field == OpParam::RetiredEnvVel;
 }
 
 bool isStepped(ParamKind kind) {
@@ -1119,15 +1483,19 @@ bool isStepped(ParamKind kind) {
            kind == ParamKind::FxPosition || kind == ParamKind::FxPort || kind == ParamKind::FxType || kind == ParamKind::SourceType || kind == ParamKind::ShapeCount ||
            kind == ParamKind::FilterSlope || kind == ParamKind::SlotBypass || kind == ParamKind::PeqType ||
            kind == ParamKind::ReverbType || kind == ParamKind::FixedMult || kind == ParamKind::SlotAux ||
-           kind == ParamKind::MidiInput || kind == ParamKind::FollowInput || kind == ParamKind::RouteMode ||
-           kind == ParamKind::AmpModel ||
+           kind == ParamKind::MidiInput || kind == ParamKind::RouteMode || kind == ParamKind::AmpModel ||
            kind == ParamKind::AmpCab || kind == ParamKind::AmpMic || kind == ParamKind::AmpOversampling ||
-           kind == ParamKind::OpWarp;
+           kind == ParamKind::OpWarp || kind == ParamKind::UniCurve || kind == ParamKind::UniPan ||
+           kind == ParamKind::MorphMode || kind == ParamKind::SeqPattern || kind == ParamKind::SeqPlay ||
+           kind == ParamKind::SeqRate || kind == ParamKind::SeqOrder || kind == ParamKind::SeqBars ||
+           kind == ParamKind::KeyCurve || kind == ParamKind::FeedbackMode || kind == ParamKind::OpEnvMode ||
+           kind == ParamKind::FollowInput;
 }
 
 bool isBipolar(ParamKind kind) {
     return kind == ParamKind::BipolarPercent || kind == ParamKind::Cents || kind == ParamKind::SemitoneOffset ||
-           kind == ParamKind::Transpose || kind == ParamKind::Pan || kind == ParamKind::EqGain || kind == ParamKind::DelayTone;
+           kind == ParamKind::Transpose || kind == ParamKind::Pan || kind == ParamKind::EqGain || kind == ParamKind::DelayTone ||
+           kind == ParamKind::KeyDepth;
 }
 
 bool formatParam(int index, double value, char *out, uint32_t capacity) {
@@ -1175,8 +1543,8 @@ bool formatParam(int index, double value, char *out, uint32_t capacity) {
     case ParamKind::Cents:
         std::snprintf(out, capacity, "%+.1f ct", value);
         break;
-    case ParamKind::CentsAmount:
-        std::snprintf(out, capacity, "%.1f ct", value);
+    case ParamKind::UnisonDetune:
+        std::snprintf(out, capacity, "%.1f ct", unisonDetuneCents(value));
         break;
     case ParamKind::Semitones:
         std::snprintf(out, capacity, "%ld st", std::lround(value));
@@ -1209,7 +1577,7 @@ bool formatParam(int index, double value, char *out, uint32_t capacity) {
         if (value <= 0.0)
             std::snprintf(out, capacity, "%s", tr(Str::ValueOff));
         else
-            formatHz(utilityMonoBassHz(value), out, capacity);
+            formatHz(cutoffOrOffHz(value), out, capacity);
         break;
     case ParamKind::Fader: {
         const double gain = utilityGain(value);
@@ -1261,6 +1629,56 @@ bool formatParam(int index, double value, char *out, uint32_t capacity) {
     case ParamKind::OpWarp:
         std::snprintf(out, capacity, "%s", nameAt(kWarpNames, value));
         break;
+    case ParamKind::UniCurve:
+        std::snprintf(out, capacity, "%s", nameAt(kUniCurveNames, value));
+        break;
+    case ParamKind::UniPan:
+        std::snprintf(out, capacity, "%s", nameAt(kUniPanNames, value));
+        break;
+    case ParamKind::KeyCurve:
+        std::snprintf(out, capacity, "%s", nameAt(kKeyCurveNames, value));
+        break;
+    case ParamKind::FeedbackMode:
+        std::snprintf(out, capacity, "%s", nameAt(kFeedbackModeNames, value));
+        break;
+    case ParamKind::OpEnvMode:
+        std::snprintf(out, capacity, "%s", nameAt(kOpEnvModeNames, value));
+        break;
+    case ParamKind::Dx7Value: // a whole number, or with its tenth where modulation leaves it between
+        if (std::abs(value - std::round(value)) < 0.05)
+            std::snprintf(out, capacity, "%.0f", std::round(value));
+        else
+            std::snprintf(out, capacity, "%.1f", value);
+        break;
+    case ParamKind::Dx7Level: { // its scaled level as the DX7's output level, 0-99
+        const double level = dx7OutputLevel(value);
+        if (std::abs(level - std::round(level)) < 0.05)
+            std::snprintf(out, capacity, "%.0f", std::round(level));
+        else
+            std::snprintf(out, capacity, "%.1f", level);
+        break;
+    }
+    case ParamKind::KeyDepth: // never "-0.0"
+        std::snprintf(out, capacity, "%+.1f dB", std::abs(value) < 0.05 ? 0.0 : value);
+        break;
+    case ParamKind::SeqPattern:
+        std::snprintf(out, capacity, "%s", seqPatternName(static_cast<int>(std::lround(value))));
+        break;
+    case ParamKind::SeqPlay:
+        std::snprintf(out, capacity, "%s", nameAt(kSeqPlayNames, value));
+        break;
+    case ParamKind::SeqRate:
+        std::snprintf(out, capacity, "%s", seqRateName(static_cast<int>(std::lround(value))));
+        break;
+    case ParamKind::SeqOrder:
+        std::snprintf(out, capacity, "%s", nameAt(kSeqOrderNames, value));
+        break;
+    case ParamKind::SeqBars: {
+        const long bars = std::lround(value);
+        std::snprintf(out, capacity, "%s",
+                      bars == 1 ? tr(Str::ValueBar) : trf(Str::ValueBars, {std::to_string(bars)}).c_str());
+        break;
+    }
     case ParamKind::FilterType:
         std::snprintf(out, capacity, "%s", nameAt(kFilterTypeNames, value));
         break;
@@ -1276,7 +1694,7 @@ bool formatParam(int index, double value, char *out, uint32_t capacity) {
         break;
     }
     case ParamKind::SyncDivision:
-        std::snprintf(out, capacity, "%s", nameAt(kDivisionNames, value));
+        std::snprintf(out, capacity, "%s", nameAt(kDivisionNames, value - kSlowestDivision));
         break;
     case ParamKind::ClipMode:
         std::snprintf(out, capacity, "%s", nameAt(kClipModeNames, value));
@@ -1314,6 +1732,9 @@ bool formatParam(int index, double value, char *out, uint32_t capacity) {
     }
     case ParamKind::RouteMode:
         std::snprintf(out, capacity, "%s", nameAt(kRouteModeNames, value));
+        break;
+    case ParamKind::MorphMode:
+        std::snprintf(out, capacity, "%s", nameAt(kMorphModeNames, value));
         break;
     case ParamKind::MidiInput:
         std::snprintf(out, capacity, "%s", nameAt(kMidiInputNames, value));
@@ -1400,9 +1821,17 @@ bool parseParam(int index, const char *text, double *out) {
     const int named = def.kind == ParamKind::LfoShape       ? findName(kLfoShapeNames, text)
                       : def.kind == ParamKind::OpWave       ? findName(kWaveNames, text)
                       : def.kind == ParamKind::OpWarp       ? findName(kWarpNames, text)
+                      : def.kind == ParamKind::UniCurve     ? findName(kUniCurveNames, text)
+                      : def.kind == ParamKind::UniPan       ? findName(kUniPanNames, text)
+                      : def.kind == ParamKind::KeyCurve     ? findName(kKeyCurveNames, text)
+                      : def.kind == ParamKind::FeedbackMode ? findName(kFeedbackModeNames, text)
+                      : def.kind == ParamKind::OpEnvMode    ? findName(kOpEnvModeNames, text)
+                      : def.kind == ParamKind::SeqPattern   ? findName(kSeqPatternNames, text)
+                      : def.kind == ParamKind::SeqPlay      ? findName(kSeqPlayNames, text)
+                      : def.kind == ParamKind::SeqRate      ? findName(kSeqRateNames, text)
+                      : def.kind == ParamKind::SeqOrder     ? findName(kSeqOrderNames, text)
                       : def.kind == ParamKind::FilterType   ? std::max(findName(kFilterTypeNames, text),
                                                                        findName(kFilterTypeShortNames, text))
-                      : def.kind == ParamKind::SyncDivision ? findName(kDivisionNames, text)
                       : def.kind == ParamKind::ClipMode     ? findName(kClipModeNames, text)
                       : def.kind == ParamKind::FxType       ? findName(kFxNames, text)
                       : def.kind == ParamKind::SourceType   ? findName(kSourceTypeNames, text)
@@ -1415,6 +1844,7 @@ bool parseParam(int index, const char *text, double *out) {
                       : def.kind == ParamKind::MidiInput    ? findName(kMidiInputNames, text)
                       : def.kind == ParamKind::FollowInput  ? findName(kFollowInputNames, text)
                       : def.kind == ParamKind::RouteMode    ? findName(kRouteModeNames, text)
+                      : def.kind == ParamKind::MorphMode    ? findName(kMorphModeNames, text)
                                                             : -1;
     if (named >= 0) {
         *out = named;
@@ -1444,8 +1874,13 @@ bool parseParam(int index, const char *text, double *out) {
         *out = -1.0;
         return true;
     }
-    if (def.kind == ParamKind::SyncDivision)
-        return false; // names only: "1/4" would otherwise read as the number 1
+    if (def.kind == ParamKind::SyncDivision) { // names only: "1/4" would otherwise read as the number 1
+        const int found = findName(kDivisionNames, text);
+        if (found < 0 || found + kSlowestDivision < def.min) // the effects' stop at 4/1D
+            return false;
+        *out = found + kSlowestDivision;
+        return true;
+    }
     if (def.kind == ParamKind::FxOrder)
         return parseFxOrder(text, out);
     if (def.kind == ParamKind::FxPort) { // a port's name
@@ -1560,7 +1995,8 @@ bool parseParam(int index, const char *text, double *out) {
         *out = 1.0;
         return true;
     }
-    if (def.kind == ParamKind::FixedMult || def.kind == ParamKind::OpRatio) { // "×10", "x10" or "10"
+    if (def.kind == ParamKind::FixedMult || def.kind == ParamKind::OpRatio ||
+        def.kind == ParamKind::SeqRate) { // "×10", "x10" or "10"
         if (std::strncmp(text, "\xC3\x97", 2) == 0)
             text += 2;
         else if (*text == 'x' || *text == 'X')
@@ -1629,6 +2065,16 @@ bool parseParam(int index, const char *text, double *out) {
     case ParamKind::LfoShape:
     case ParamKind::OpWave:
     case ParamKind::OpWarp:
+    case ParamKind::UniCurve:
+    case ParamKind::UniPan:
+    case ParamKind::KeyCurve:
+    case ParamKind::FeedbackMode:
+    case ParamKind::OpEnvMode:
+    case ParamKind::MorphMode:
+    case ParamKind::SeqPattern:
+    case ParamKind::SeqPlay:
+    case ParamKind::SeqOrder:
+    case ParamKind::SeqBars:
     case ParamKind::FilterType:
         value = std::round(value);
         break;
@@ -1688,6 +2134,26 @@ bool parseParam(int index, const char *text, double *out) {
     case ParamKind::FixedFreq:
         value = normFromFixedFreq(*end == 'k' || *end == 'K' ? value * 1000.0 : value);
         break;
+    case ParamKind::UnisonDetune: // cents
+        value = normFromUnisonDetune(value);
+        break;
+    case ParamKind::SeqRate: { // "1.5" or a fraction such as "2/3": the nearest speed, on a log scale
+        if (*end == '/') {
+            const double below = std::strtod(end + 1, nullptr);
+            if (!(below > 0.0) || !std::isfinite(below))
+                return false;
+            value /= below;
+        }
+        if (!(value > 0.0))
+            return false;
+        int nearest = 0;
+        for (int k = 1; k < static_cast<int>(SeqRate::Count); ++k)
+            if (std::abs(std::log(value * 4.0 / kSeqStepsPerBeat[k])) <
+                std::abs(std::log(value * 4.0 / kSeqStepsPerBeat[nearest])))
+                nearest = k;
+        value = nearest;
+        break;
+    }
     case ParamKind::FixedMult: { // the nearest factor, on a log scale
         int nearest = 0;
         for (int k = 1; k < kFixedMultCount; ++k)
@@ -1697,18 +2163,26 @@ bool parseParam(int index, const char *text, double *out) {
         value = nearest;
         break;
     }
+    case ParamKind::Dx7Level: // the DX7's output level, 0-99
+        value = RateEnvelope::scaledLevel(std::clamp(value, 0.0, 99.0));
+        break;
     case ParamKind::SyncDivision:
     case ParamKind::Transpose:
     case ParamKind::NotePitch: // a bare number is a MIDI note
     case ParamKind::Decibel:
+    case ParamKind::KeyDepth:
+    case ParamKind::Dx7Value:
     case ParamKind::Cents:
-    case ParamKind::CentsAmount:
     case ParamKind::SemitoneOffset:
     case ParamKind::ModTarget:
         break;
     }
     *out = std::clamp(value, def.min, def.max);
     return true;
+}
+
+std::string feedbackModeName(FeedbackMode mode) {
+    return nameAt(kFeedbackModeNames, static_cast<double>(mode));
 }
 
 } // namespace fmvibe

@@ -24,6 +24,7 @@ float right[kMaxFrames];
 Telemetry telemetry{};
 double sampleRate = 48000.0;
 int oversampling = 2;
+bool previewOnLoad = false; // the Play button to be pressed after the next block (see dsp_restart())
 
 int voiceLimit() {
     return std::clamp(static_cast<int>(std::lround(values[paramIndex(GlobalParam::Voices)])), 1, kMaxVoices);
@@ -47,10 +48,24 @@ EMSCRIPTEN_KEEPALIVE int dsp_param_count() {
     return kParamCount;
 }
 
+// A patch loaded (as the sound starts, and whenever the page loads an example or Init): what played stops. The page's
+// transport, standing in for a host's, is stopped, so a sequencer set to Host plays only by its Play button, and anchored LFOs run
+// free. So a patch whose sequencer is on and set to Host has its Play button pressed, its pattern playing from its
+// loop's start; any other stops what the button played. The button is pressed once the patch's first block has been
+// rendered (see dsp_render()), since the sequencer takes it only once it has read that the patch switches it on.
+EMSCRIPTEN_KEEPALIVE void dsp_restart() {
+    synth.silence(); // what played stops, as in the plugin, rather than playing on into the new patch
+    synth.setTransport(false, 0.0, 0.0);
+    synth.setSeqPreview(false);
+    previewOnLoad = values[paramIndex(SeqParam::Enabled)] >= 0.5 &&
+                    std::lround(values[paramIndex(SeqParam::Play)]) == static_cast<long>(SeqPlay::Host);
+}
+
 EMSCRIPTEN_KEEPALIVE void dsp_init(double rate, int factor) {
     sampleRate = rate;
     oversampling = factor;
     synth.prepare(sampleRate, voiceLimit(), oversampling);
+    dsp_restart();
 }
 
 EMSCRIPTEN_KEEPALIVE void dsp_set(int index, double value) {
@@ -58,13 +73,25 @@ EMSCRIPTEN_KEEPALIVE void dsp_set(int index, double value) {
         values[index] = value;
 }
 
-// Notes from the editor's keyboard and the computer's, like MIDI notes without a note id, at a MIDI velocity.
-EMSCRIPTEN_KEEPALIVE void dsp_note(int key, int on, int velocity) {
-    const NoteRef note{-1, 0, 0, static_cast<int16_t>(std::clamp(key, 0, 127))};
+// Notes from the editor's keyboard and the computer's, like MIDI notes without a note id, at a MIDI velocity; with
+// `audition`, one the SEQ view plays to be heard alone, which the sequencer leaves be (see kAuditionPort).
+EMSCRIPTEN_KEEPALIVE void dsp_note(int key, int on, int velocity, int audition) {
+    const NoteRef note{-1, audition ? kAuditionPort : int16_t{0}, 0, static_cast<int16_t>(std::clamp(key, 0, 127))};
     if (on)
-        synth.noteOn(note, std::clamp(velocity, 1, 127) / 127.0);
+        synth.noteOn(note, std::clamp(velocity, 0, 127) / 127.0);
     else
         synth.noteOff(note);
+}
+
+// The notes the SEQ view plays to be heard alone, bent `semitones` (a note bend's point dragged in its roll).
+EMSCRIPTEN_KEEPALIVE void dsp_audition_bend(double semitones) {
+    if (std::isfinite(semitones))
+        synth.noteExpression({-1, kAuditionPort, -1, -1}, CLAP_NOTE_EXPRESSION_TUNING, semitones);
+}
+
+// The SEQ view's Play button, from the pattern's step `from` (-1 for the loop's start; see Synth::setSeqPreview()).
+EMSCRIPTEN_KEEPALIVE void dsp_seq_preview(int on, double from) {
+    synth.setSeqPreview(on != 0, from);
 }
 
 // The page's tempo (BPM), standing in for a host's transport: synced LFOs, delays and sweeps follow it.
@@ -99,6 +126,10 @@ EMSCRIPTEN_KEEPALIVE void dsp_render(int frames) {
     applyPlayMode();
     synth.render(left, right, static_cast<uint32_t>(frames), values);
     synth.clearEndedNotes(); // nobody to report them to
+    if (previewOnLoad && frames > 0) {
+        previewOnLoad = false;
+        synth.setSeqPreview(true);
+    }
 }
 
 // The editor's view of the newest voice, taken now; the page sends these bytes over as they are.

@@ -137,6 +137,7 @@ struct Handler final : IComponentHandler, IComponentHandler2 {
     };
     std::vector<Edit> edits;
     int32 restarts = 0; // every flag asked for
+    int latencyRestarts = 0; // how many times kLatencyChanged was
     bool dirty = false;
 
     tresult PLUGIN_API beginEdit(ParamID id) override {
@@ -153,6 +154,8 @@ struct Handler final : IComponentHandler, IComponentHandler2 {
     }
     tresult PLUGIN_API restartComponent(int32 flags) override {
         restarts |= flags;
+        if (flags & kLatencyChanged)
+            ++latencyRestarts;
         return kResultOk;
     }
     tresult PLUGIN_API setDirty(TBool state) override {
@@ -345,9 +348,83 @@ double frequency(const std::vector<float> &samples) {
     return crossings > 1 ? (crossings - 1) * kRate / static_cast<double>(last - first) : 0.0;
 }
 
+// This test run again as a process with little memory: instances made until one finds no room for its voices.
+int outOfMemoryProcess(const char *path) {
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limit.ProcessMemoryLimit = 320u * 1024u * 1024u;
+    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit)) ||
+        !AssignProcessToJobObject(job, GetCurrentProcess()))
+        return 10;
+    const HMODULE lib = LoadLibraryA(path);
+    using GetFactory = IPluginFactory *(PLUGIN_API *)();
+    const auto getFactory = lib ? reinterpret_cast<GetFactory>(GetProcAddress(lib, "GetPluginFactory")) : nullptr;
+    if (!getFactory)
+        return 11;
+    IPluginFactory *factory = getFactory();
+    PClassInfo info;
+    factory->getClassInfo(0, &info);
+    ProcessSetup setup{kRealtime, kSample32, kBlock, kRate};
+    IComponent *made[64] = {};
+    int count = 0;
+    IComponent *refused = nullptr;
+    while (count < 64 && !refused) {
+        IComponent *component = nullptr;
+        const tresult created = factory->createInstance(info.cid, IComponent::iid, reinterpret_cast<void **>(&component));
+        if (created == kOutOfMemory)
+            return 0; // told the host, too, a step earlier
+        if (created != kResultOk)
+            return 12;
+        component->initialize(nullptr);
+        IAudioProcessor *processor = nullptr;
+        component->queryInterface(IAudioProcessor::iid, reinterpret_cast<void **>(&processor));
+        processor->setupProcessing(setup);
+        processor->release();
+        const tresult active = component->setActive(true);
+        if (active == kOutOfMemory)
+            refused = component;
+        else if (active == kResultOk)
+            made[count++] = component;
+        else
+            return 13;
+    }
+    if (!refused)
+        return 14;
+    for (int i = 0; i < count; ++i) {
+        made[i]->setActive(false);
+        made[i]->terminate();
+        made[i]->release();
+    }
+    const bool activated = refused->setActive(true) == kResultOk; // with room again
+    refused->setActive(false);
+    refused->terminate();
+    refused->release();
+    return activated ? 0 : 15;
+}
+
+// The settings chunk's field `field` (see writeSettings() in src/state.cpp) in a state's bytes set to `value`: whether
+// it was there.
+bool setSetting(std::vector<uint8_t> &bytes, size_t field, float value) {
+    const uint8_t magic[] = {'S', 'E', 'T', 'G'}; // kSettingsMagic, little-endian
+    const auto at = std::search(bytes.begin(), bytes.end(), std::begin(magic), std::end(magic));
+    if (at == bytes.end() || static_cast<size_t>(bytes.end() - at) < 8)
+        return false;
+    const size_t first = static_cast<size_t>(at - bytes.begin()) + 8;
+    uint32_t fields = 0;
+    std::memcpy(&fields, bytes.data() + first - 4, 4);
+    if (field >= fields || first + 4 * (field + 1) > bytes.size())
+        return false;
+    std::memcpy(bytes.data() + first + 4 * field, &value, 4);
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
+    SetEnvironmentVariableW(L"FMVIBE_FIXED_SEED", L"1"); // what plays is compared sample for sample
+    if (argc == 3 && std::strcmp(argv[1], "--out-of-memory") == 0)
+        return outOfMemoryProcess(argv[2]);
     if (argc != 2) {
         std::fprintf(stderr, "usage: fmvibe-vst3-smoke <FMVibe.vst3>\n");
         return 2;
@@ -566,6 +643,14 @@ int main(int argc, char **argv) {
               maps[2].noteExpressionTypeID == vst3::kPressureTypeId,
           "X movement tunes a note, Y brightens it, pressure presses it");
 
+    // MTS-ESP, off to begin with, switched on through the state's settings chunk, for the MTS SysEx below.
+    {
+        MemoryStream saved;
+        const bool switchedOn = plugin.component->getState(&saved) == kResultOk && setSetting(saved.data, 5, 1.0f) &&
+                                (saved.pos = 0, plugin.component->setState(&saved) == kResultOk);
+        check(switchedOn, "a state's settings chunk switches MTS-ESP on");
+    }
+
     // --- Playing.
     ProcessSetup setup{kRealtime, kSample32, kBlock, kRate};
     check(plugin.processor->setupProcessing(setup) == kResultOk && plugin.component->setActive(true) == kResultOk &&
@@ -581,6 +666,27 @@ int main(int argc, char **argv) {
     std::vector<float> held = plugin.render(0.5);
     const double a4 = frequency(std::vector<float>(held.begin() + 4800, held.end()));
     check(peak(held) > 0.05 && std::abs(a4 - 440.0) < 2.0, "a note sounds, an A4 at 440 Hz");
+
+    // MTS SysEx in a data event (a single note tuning change, in real time to every device) retunes the held A4 a
+    // quarter tone up, as MTS-ESP retunes held notes, and back.
+    {
+        auto tuneA4 = [&](uint8 fraction) {
+            const uint8 message[] = {0xF0, 0x7F, 0x7F, 0x08, 0x02, 0x00, 0x01, 0x45, 0x45, fraction, 0x00, 0xF7};
+            Events events;
+            Changes changes;
+            Event e{};
+            e.type = Event::kDataEvent;
+            e.data.type = DataEvent::kMidiSysEx;
+            e.data.bytes = message;
+            e.data.size = sizeof(message);
+            events.events = {e};
+            plugin.process(events, changes);
+            return frequency(plugin.render(0.3));
+        };
+        const double up = tuneA4(0x40), back = tuneA4(0x00);
+        check(std::abs(up - 440.0 * std::exp2(0.5 / 12.0)) < 3.0 && std::abs(back - 440.0) < 3.0,
+              "MTS SysEx in a data event retunes a held note, and back");
+    }
 
     // The MIDI-mapped pitch bend param bends it two semitones (the default Bend Range).
     {
@@ -788,21 +894,179 @@ int main(int argc, char **argv) {
     plugin.controller->setParamNormalized(volumeId, 0.9);
     check(plugin.normalized(volume) == volumeNow, "while processing, values come through process()");
 
-    // More voices than are allocated: the host is asked to deactivate and activate the plugin.
+    // More voices than are allocated: the host is asked to deactivate and activate the plugin, once, as the voice
+    // limit stepped up block after block has settled (about half a second on, from the wake window's timer).
     handler.restarts = 0;
-    {
+    handler.latencyRestarts = 0;
+    for (double voices : {24.0, 32.0, 48.0, 64.0}) {
         Events events;
         Changes changes;
-        const int voices = paramIndex(GlobalParam::Voices);
-        changes.add(idOfIndex(voices), 0, plugin.controller->plainParamToNormalized(idOfIndex(voices), 64.0));
+        const int index = paramIndex(GlobalParam::Voices);
+        changes.add(idOfIndex(index), 0, plugin.controller->plainParamToNormalized(idOfIndex(index), voices));
         plugin.process(events, changes);
+        pumpMessages(50);
     }
-    pumpMessages(50);
-    check((handler.restarts & kLatencyChanged) != 0, "raising the voice limit asks the host for a restart");
+    const int whileStepping = handler.latencyRestarts;
+    pumpMessages(900);
+    std::printf("      restarts asked for: stepping the voices up %d, once they settled %d\n", whileStepping,
+                handler.latencyRestarts);
+    check(whileStepping == 0 && handler.latencyRestarts == 1 && (handler.restarts & kLatencyChanged) != 0,
+          "raising the voice limit step by step asks the host for one restart, once it settles");
     plugin.processor->setProcessing(false);
     plugin.component->setActive(false);
     plugin.component->setActive(true);
     plugin.processor->setProcessing(true);
+    // Its latency, the CLAP plugin's: the voices' decimator's at 2x, a couple of samples, with no effect oversampled.
+    const uint32 latency = plugin.processor->getLatencySamples();
+    std::printf("      latency: %u samples\n", static_cast<unsigned>(latency));
+    check(latency >= 1 && latency <= 4, "the latency reported is the voices' decimator's");
+    // Asked between setActive(false) and setActive(true), as a host may after kLatencyChanged, it is already what the
+    // activation will make it: here with a shaper effect, which runs at twice the rate, put in the line.
+    {
+        const int wires[] = {paramIndex(0, FxParam::Type), fxInputIndex(0, 0, FxInputField::From),
+                             fxInputIndex(kFxOutNode, 0, FxInputField::From)};
+        const double plain[] = {static_cast<double>(FxType::Shaper), fxPortValue(kFxPortIn), fxPortValue(fxSlotPort(0))};
+        double kept[3];
+        plugin.processor->setProcessing(false);
+        plugin.component->setActive(false);
+        for (int i = 0; i < 3; ++i) {
+            kept[i] = plugin.normalized(wires[i]);
+            plugin.controller->setParamNormalized(
+                idOfIndex(wires[i]), plugin.controller->plainParamToNormalized(idOfIndex(wires[i]), plain[i]));
+        }
+        const uint32 inactive = plugin.processor->getLatencySamples();
+        plugin.component->setActive(true);
+        const uint32 active = plugin.processor->getLatencySamples();
+        plugin.component->setActive(false);
+        for (int i = 0; i < 3; ++i)
+            plugin.controller->setParamNormalized(idOfIndex(wires[i]), kept[i]);
+        const uint32 restored = plugin.processor->getLatencySamples();
+        plugin.component->setActive(true);
+        plugin.processor->setProcessing(true);
+        std::printf("      latency with a shaper effect: %u samples while inactive, %u once active\n",
+                    static_cast<unsigned>(inactive), static_cast<unsigned>(active));
+        check(inactive == active && inactive >= latency + 4 && restored == latency,
+              "the latency asked for while inactive is what the next activation makes it");
+    }
+
+    // A note held as a state with a shaper effect in the line loads holds the restart that asks for off until its key
+    // is let go (a key let go while the plugin is inactive would reach no voice); the restart, as a host makes it
+    // (setProcessing(false), setActive(false), setActive(true), setProcessing(true)), then keeps the voices: the note
+    // plays on through it in its release, with no new attack (a slow one, which would start it from silence again).
+    // Processing stopped and started again with a restart asked for and none made ends the notes, as stopping
+    // processing does with none asked for.
+    {
+        const int attack = paramIndex(0, OpParam::Attack), sustain = paramIndex(0, OpParam::Sustain);
+        const int release = paramIndex(0, OpParam::Release);
+        const int wires[] = {paramIndex(0, FxParam::Type), fxInputIndex(0, 0, FxInputField::From),
+                             fxInputIndex(kFxOutNode, 0, FxInputField::From)};
+        const double shaper[] = {static_cast<double>(FxType::Shaper), fxPortValue(kFxPortIn),
+                                 fxPortValue(fxSlotPort(0))};
+        auto setPlain = [&](int index, double value) {
+            plugin.controller->setParamNormalized(idOfIndex(index),
+                                                  plugin.controller->plainParamToNormalized(idOfIndex(index), value));
+        };
+        auto restart = [&] {
+            plugin.processor->setProcessing(false);
+            plugin.component->setActive(false);
+            plugin.component->setActive(true);
+            plugin.processor->setProcessing(true);
+        };
+        plugin.processor->setProcessing(false);
+        MemoryStream before;
+        const bool beforeSaved = plugin.component->getState(&before) == kResultOk;
+        setPlain(attack, normFromEnvTime(0.3));
+        setPlain(sustain, 0.5);
+        setPlain(release, normFromEnvTime(1.0));
+        double kept[3];
+        for (int i = 0; i < 3; ++i) {
+            kept[i] = plugin.normalized(wires[i]);
+            setPlain(wires[i], shaper[i]);
+        }
+        MemoryStream withShaper;
+        const bool shaperSaved = plugin.component->getState(&withShaper) == kResultOk;
+        for (int i = 0; i < 3; ++i)
+            plugin.controller->setParamNormalized(idOfIndex(wires[i]), kept[i]);
+        MemoryStream withoutShaper; // the slow note's envelope, without the shaper
+        const bool unshapedSaved = plugin.component->getState(&withoutShaper) == kResultOk;
+        restart(); // at the latency without a shaper
+        const uint32 unshaped = plugin.processor->getLatencySamples();
+        {
+            Events events;
+            Changes changes;
+            events.events = {noteOn(0, 69, 30)};
+            plugin.process(events, changes);
+        }
+        const double attackStart = peak(plugin.left);
+        plugin.render(1.5); // past the attack and the decay, at the sustain
+        handler.restarts = 0;
+        withShaper.pos = 0;
+        const bool shaperLoaded = plugin.component->setState(&withShaper) == kResultOk;
+        pumpMessages(50);
+        plugin.render(0.25); // the shaper fades in
+        pumpMessages(50);
+        const bool askedHeld = (handler.restarts & kLatencyChanged) != 0;
+        const double sustained = peak(plugin.render(0.1));
+        {
+            Events events;
+            Changes changes;
+            events.events = {noteOff(0, 69, 30)};
+            plugin.process(events, changes);
+        }
+        pumpMessages(50); // the callback the audio thread asked for as the key came up
+        const bool askedLetGo = (handler.restarts & kLatencyChanged) != 0;
+        const std::vector<float> lead = plugin.render(0.1);
+        const double beforeRestart = peak(lead, lead.size() - kBlock, lead.size());
+        restart();
+        const std::vector<float> after = plugin.render(0.1);
+        const double firstAfter = peak(after, 0, kBlock);
+        const uint32 shaped = plugin.processor->getLatencySamples();
+        plugin.render(2.5);
+        const double releasedPeak = peak(plugin.render(0.1));
+        std::printf("      a note let go of before the restart a shaper effect asks for: asked for while held %d, let "
+                    "go %d; %.4f at its sustain, %.4f before the restart, %.4f in its first block after (the attack's "
+                    "first block %.4f); latency %u, then %u\n",
+                    askedHeld ? 1 : 0, askedLetGo ? 1 : 0, sustained, beforeRestart, firstAfter, attackStart,
+                    static_cast<unsigned>(unshaped), static_cast<unsigned>(shaped));
+        check(beforeSaved && shaperSaved && shaperLoaded && !askedHeld && askedLetGo && shaped > unshaped &&
+                  sustained > 1e-4 && attackStart < 0.2 * sustained && beforeRestart > 1e-4 &&
+                  firstAfter > 0.8 * beforeRestart && firstAfter < 1.1 * beforeRestart && releasedPeak == 0.0,
+              "a restart for the latency waits for the keys held to come up, and the note then plays on through it in "
+              "its release, with no new attack");
+
+        // The state without the shaper, whose latency asks for a restart again (no key down, the note in its release),
+        // but none comes: processing stopped and started again ends the note.
+        {
+            Events events;
+            Changes changes;
+            events.events = {noteOn(0, 69, 31)};
+            plugin.process(events, changes);
+        }
+        plugin.render(0.5);
+        {
+            Events events;
+            Changes changes;
+            events.events = {noteOff(0, 69, 31)};
+            plugin.process(events, changes);
+        }
+        plugin.render(0.05);
+        handler.restarts = 0;
+        withoutShaper.pos = 0;
+        const bool restored = unshapedSaved && plugin.component->setState(&withoutShaper) == kResultOk;
+        pumpMessages(50);
+        const bool askedAgain = (handler.restarts & kLatencyChanged) != 0;
+        const double playing = peak(plugin.render(0.1));
+        plugin.processor->setProcessing(false);
+        plugin.processor->setProcessing(true);
+        const double stopped = peak(plugin.render(0.1));
+        check(restored && askedAgain && playing > 1e-4 && stopped == 0.0,
+              "processing stopped and started again with no restart made ends the notes");
+        restart(); // the restart asked for, at the latency the tests before had
+        check(plugin.processor->getLatencySamples() == unshaped, "and the restart then takes the latency back");
+        before.pos = 0;
+        plugin.component->setState(&before); // the params the tests before left
+        pumpMessages(50);
+    }
 
     // --- State: the same bytes the CLAP plugin saves, through a stream that moves 5 bytes at a time.
     plugin.processor->setProcessing(false);
@@ -825,6 +1089,53 @@ int main(int argc, char **argv) {
     MemoryStream garbage;
     garbage.data = {1, 2, 3, 4, 5, 6, 7};
     check(plugin.component->setState(&garbage) != kResultOk, "load rejects a foreign blob");
+
+    // A macro given a name in the editor names its params hosts are given by it in place of its number, the host told
+    // to read the titles again; a state without it names them by their number again.
+    {
+        auto loadNaming = [&](const std::string &name) {
+            ParamValues values;
+            for (int i = 0; i < kParamCount; ++i)
+                values[i] = paramTable()[i].def;
+            gui::UiLayout layout;
+            layout.macroNames[0] = name;
+            MemoryStream named;
+            const clap_ostream_t out{&named, [](const clap_ostream_t *s, const void *buffer, uint64_t n) -> int64_t {
+                                         auto *stream = static_cast<MemoryStream *>(s->ctx);
+                                         const auto *bytes = static_cast<const uint8_t *>(buffer);
+                                         stream->data.insert(stream->data.end(), bytes, bytes + n);
+                                         return static_cast<int64_t>(n);
+                                     }};
+            writePatch(&out, values, layout);
+            handler.restarts = 0;
+            const bool loaded = plugin.component->setState(&named) == kResultOk;
+            pumpMessages(50);
+            return loaded && (handler.restarts & kParamTitlesChanged) != 0;
+        };
+        auto titleOf = [&](int index) {
+            for (int32 i = 0; i < plugin.controller->getParameterCount(); ++i) {
+                ParameterInfo info{};
+                if (plugin.controller->getParameterInfo(i, info) == kResultOk && info.id == idOfIndex(index))
+                    return narrow(info.title);
+            }
+            return std::string();
+        };
+        const int knob = paramIndex(0, MacroParam::Value), depth = slotAmountIndex(kMaxSources, 2);
+        const std::string number = trf(Str::ParamMacro, {"1"}), slot = " " + trf(Str::ParamAmount, {"3"});
+        const bool named = loadNaming("Bite");
+        const std::string knobNamed = titleOf(knob), depthNamed = titleOf(depth);
+        const std::string otherNamed = titleOf(paramIndex(1, MacroParam::Value));
+        const bool unnamed = loadNaming("");
+        std::printf("      named: \"%s\", \"%s\"; then \"%s\", \"%s\"\n", knobNamed.c_str(), depthNamed.c_str(),
+                    titleOf(knob).c_str(), titleOf(depth).c_str());
+        check(named && knobNamed == "Bite" && depthNamed == "Bite" + slot &&
+                  otherNamed == trf(Str::ParamMacro, {"2"}) && unnamed && titleOf(knob) == number &&
+                  titleOf(depth) == number + slot,
+              "a named macro names its params by its name (kParamTitlesChanged), and by its number once unnamed");
+        saved.pos = 0;
+        plugin.component->setState(&saved); // as the tests before left it
+        pumpMessages(50);
+    }
     plugin.processor->setProcessing(true);
 
     // --- Editor: embed it in a (hidden) host window, resize it, drag the Volume knob, close.
@@ -842,13 +1153,45 @@ int main(int argc, char **argv) {
         check(view->getSize(&size) == kResultOk && size.getWidth() > 0 && size.getHeight() > 0 &&
                   view->attached(parent, kPlatformTypeHWND) == kResultOk,
               "the editor opens inside a host window");
-        ViewRect wanted(0, 0, 900, 100);
+        // A window dragged by its side, its height as it was.
+        ViewRect wanted(0, 0, 900, size.getHeight());
         check(view->canResize() == kResultTrue && view->checkSizeConstraint(&wanted) == kResultTrue &&
                   wanted.getWidth() == 900 && wanted.getHeight() == 752 && view->onSize(&wanted) == kResultOk,
               "resizing keeps the aspect ratio");
+        // Dragged by its top or bottom edge, its width as it was: the width follows the height, up and down.
+        ViewRect taller(0, 0, 900, 1002), shorter(0, 0, 900, 501);
+        view->checkSizeConstraint(&taller);
+        view->checkSizeConstraint(&shorter);
+        check(taller.getWidth() == 1200 && taller.getHeight() == 1002 && shorter.getWidth() == 600 &&
+                  shorter.getHeight() == 501,
+              "a window dragged by its top or bottom edge resizes, the width following the height");
+        ViewRect pixelUp(0, 0, 900, 753), pixelDown(0, 0, 900, 751); // dragged slowly, a pixel at a time
+        view->checkSizeConstraint(&pixelUp);
+        view->checkSizeConstraint(&pixelDown);
+        check(pixelUp.getWidth() > 900 && pixelUp.getHeight() == 753 && pixelDown.getWidth() < 900 &&
+                  pixelDown.getHeight() == 751,
+              "a window's top or bottom edge dragged a pixel resizes it a pixel");
 
         // At 900 px wide the view is drawn at 0.75 scale; the Volume knob sits at (201, 64) in view units.
         HWND editor = GetWindow(parent, GW_CHILD);
+
+        // A preset loaded from the editor (the preset bar's next arrow, at (807, 18) in view units): the host reads
+        // the values again (kParamValuesChanged) and the project is marked changed, with no beginEdit, performEdit or
+        // endEdit, which it would record as automation and in its undo.
+        handler.edits.clear();
+        handler.restarts = 0;
+        handler.dirty = false;
+        if (editor) {
+            SendMessageW(editor, WM_PAINT, 0, 0);
+            pumpMessages(100);
+            SendMessageW(editor, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(605, 14));
+            SendMessageW(editor, WM_LBUTTONUP, 0, MAKELPARAM(605, 14));
+            pumpMessages(100);
+        }
+        check(editor && handler.edits.empty() && (handler.restarts & kParamValuesChanged) != 0 && handler.dirty,
+              "a preset loaded in the editor has the host read the values again and marks the project changed, with "
+              "no edits");
+
         const double volumeBefore = plugin.normalized(volume);
         handler.edits.clear();
         if (editor) {
@@ -880,14 +1223,14 @@ int main(int argc, char **argv) {
         }
         check(plugin.normalized(volume) == volumeAfter, "a value from the host just after the plugin told it one is not taken");
 
-        // A state whose modulation panel is collapsed makes the editor shorter: the host is asked to resize it.
+        // A state whose keyboard strip is collapsed makes the editor shorter: the host is asked to resize it.
         {
             plugin.processor->setProcessing(false);
             ParamValues values;
             for (int i = 0; i < kParamCount; ++i)
                 values[i] = paramTable()[i].def;
             gui::UiLayout layout;
-            layout.sourcesCollapsed = true;
+            layout.keysCollapsed = true;
             MemoryStream collapsed;
             const clap_ostream_t out{&collapsed, [](const clap_ostream_t *s, const void *buffer, uint64_t n) -> int64_t {
                                          auto *stream = static_cast<MemoryStream *>(s->ctx);
@@ -896,10 +1239,33 @@ int main(int argc, char **argv) {
                                          return static_cast<int64_t>(n);
                                      }};
             writePatch(&out, values, layout);
+            // The editor's size as the state loads: 900 wide as resized above, unless the preset the arrow loaded
+            // since held it within a small screen's work area (a CI runner's), the full height not fitting there.
+            ViewRect before;
+            view->getSize(&before);
             frame.resizes.clear();
-            check(plugin.component->setState(&collapsed) == kResultOk && frame.resizes.size() == 1 &&
-                      frame.resizes[0].first == 900 && frame.resizes[0].second < 752,
-                  "a shorter editor asks the host for a smaller window");
+            const bool loaded = plugin.component->setState(&collapsed) == kResultOk;
+            // The editor keeps its width, unless the shorter window still doesn't fit the screen's work area (less
+            // 16 px around it for the host's frame): then it is held down to fit.
+            ViewRect fitted(0, 0, before.getWidth(), 0); // no height: the width's
+            view->checkSizeConstraint(&fitted);
+            MONITORINFO monitor{};
+            monitor.cbSize = sizeof(monitor);
+            GetMonitorInfoW(MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST), &monitor);
+            const int workWidth = static_cast<int>(monitor.rcWork.right - monitor.rcWork.left) - 32;
+            const int workHeight = static_cast<int>(monitor.rcWork.bottom - monitor.rcWork.top) - 32;
+            const bool fits = fitted.getWidth() <= workWidth && fitted.getHeight() <= workHeight;
+            for (const auto &[w, h] : frame.resizes)
+                std::printf("      collapsed: %d x %d before, asked for %d x %d (%d x %d as wide), %d x %d to fit in\n",
+                            before.getWidth(), before.getHeight(), w, h, fitted.getWidth(), fitted.getHeight(),
+                            workWidth, workHeight);
+            const bool asked =
+                frame.resizes.size() == 1 && frame.resizes[0].second < before.getHeight() &&
+                (fits ? frame.resizes[0].first == before.getWidth() && frame.resizes[0].second == fitted.getHeight()
+                      : frame.resizes[0].first < before.getWidth() && frame.resizes[0].first <= workWidth &&
+                            frame.resizes[0].second <= workHeight &&
+                            (frame.resizes[0].first >= workWidth - 1 || frame.resizes[0].second >= workHeight - 1));
+            check(loaded && asked, "a shorter editor asks the host for a smaller window");
             plugin.processor->setProcessing(true);
         }
 
@@ -924,6 +1290,24 @@ int main(int argc, char **argv) {
     factory3->release();
     check(exitDll(), "ExitDll");
     FreeLibrary(lib);
+
+    {
+        char self[MAX_PATH];
+        GetModuleFileNameA(nullptr, self, MAX_PATH);
+        std::string line = "\"" + std::string(self) + "\" --out-of-memory \"" + argv[1] + "\"";
+        STARTUPINFOA startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        DWORD code = 99;
+        if (CreateProcessA(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
+            WaitForSingleObject(process.hProcess, 60000);
+            GetExitCodeProcess(process.hProcess, &code);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+        }
+        std::printf("      out of memory: exit code %lu\n", code);
+        check(code == 0, "setActive() out of memory says so, and goes through once there is room");
+    }
 
     std::printf("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

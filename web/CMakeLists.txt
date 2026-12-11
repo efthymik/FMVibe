@@ -18,6 +18,7 @@ endfunction()
 # The audio side, loaded by site/worklet.js without Emscripten's JS: a standalone module with C exports.
 add_executable(fmvibe-dsp dsp.cpp ${engine})
 fmvibe_web_options(fmvibe-dsp)
+fmvibe_id_checks(fmvibe-dsp)
 target_link_options(fmvibe-dsp PRIVATE -sSTANDALONE_WASM --no-entry)
 set_target_properties(fmvibe-dsp PROPERTIES SUFFIX ".wasm")
 
@@ -33,11 +34,20 @@ add_executable(fmvibe-ui
     ${PROJECT_SOURCE_DIR}/src/gui/canvas_web.cpp
     ${PROJECT_SOURCE_DIR}/src/gui/controller.cpp
     ${PROJECT_SOURCE_DIR}/src/gui/dialogs.cpp
-    ${PROJECT_SOURCE_DIR}/src/gui/fxgraph.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/filterdisplay.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/fxgraphmodel.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/fxpanel.cpp
     ${PROJECT_SOURCE_DIR}/src/gui/icons.cpp
-    ${PROJECT_SOURCE_DIR}/src/gui/mods.cpp
-    ${PROJECT_SOURCE_DIR}/src/gui/routing.cpp
-    ${PROJECT_SOURCE_DIR}/src/gui/shapes.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/inspectorpanel.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/modulationmodel.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/modspanel.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/patchedits.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/tuningedits.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/presetbrowser.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/seqpanel.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/routingmodel.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/routingpanel.cpp
+    ${PROJECT_SOURCE_DIR}/src/gui/shapeeditor.cpp
     ${PROJECT_SOURCE_DIR}/src/gui/theme.cpp
     ${PROJECT_SOURCE_DIR}/src/gui/view.cpp
 )

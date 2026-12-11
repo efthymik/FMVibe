@@ -1,6 +1,6 @@
 #pragma once
 
-// The effects graph's look, shared by the editor's own files only (see fxgraph.cpp), in namespace detail.
+// The effects graph's look, shared by the editor's own files only (see fxpanel.cpp), in namespace detail.
 
 #include "theme.h"
 
@@ -53,6 +53,11 @@ inline Color splitFill() {
 }
 inline Color splitLine() {
     return mix(kCardColor, kDim, 0.5f);
+}
+// The band beside them, its cards on it: the panel's ground, or in a flat theme, whose container goes without an
+// outline, a lane sunk a step toward the window's, in no band's color, so the container still shows how far it reaches.
+inline Color splitBandFill() {
+    return look.flat ? mix(kPanel, kBackground, 0.5f) : kPanel;
 }
 
 // The effect cards' titles (see view.cpp).

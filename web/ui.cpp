@@ -6,8 +6,10 @@
 #include "factory.h"
 #include "gui/canvas.h"
 #include "gui/controller.h"
+#include "gui/tuningedits.h"
 #include "gui/view.h"
 #include "params.h"
+#include "state.h"
 #include "synth.h"
 #include "uistrings.h"
 
@@ -31,12 +33,16 @@ EM_JS_DEPS(fmv_host, "$UTF8ToString,$stringToUTF8,$lengthBytesUTF8");
 EM_JS(void, js_param, (int index, double value), { Module.fmvHost.param(index, value); });
 EM_JS(void, js_all_params, (const double *values, int count),
       { Module.fmvHost.allParams(HEAPF64.slice(values >> 3, (values >> 3) + count)); });
-EM_JS(void, js_note, (int key, int on), { Module.fmvHost.note(key, on != 0); });
+EM_JS(void, js_note, (int key, int on, int velocity), { Module.fmvHost.note(key, on != 0, velocity); });
+EM_JS(void, js_audition, (int key, int on), { Module.fmvHost.note(key, on != 0, 100, true); });
+EM_JS(void, js_audition_bend, (double semitones), { Module.fmvHost.auditionBend(semitones); });
+EM_JS(void, js_seq_preview, (int on, double from), { Module.fmvHost.seqPreview(on != 0, from); });
 EM_JS(void, js_scope, (int op, int cycles), { Module.fmvHost.scope(op, cycles); });
 EM_JS(void, js_oversampling, (int factor), { Module.fmvHost.oversampling(factor); });
 EM_JS(void, js_tempo, (double bpm), { Module.fmvHost.tempo(bpm); });
 EM_JS(void, js_layout_changed, (), { Module.fmvHost.layoutChanged(); });
 EM_JS(void, js_toast, (const char *utf8), { Module.fmvHost.toast(UTF8ToString(utf8)); });
+EM_JS(void, js_open, (const char *url), { window.open(UTF8ToString(url), '_blank', 'noopener'); });
 // The user's settings (theme, glow, handle size) live in the browser's storage; -1 when there is none.
 EM_JS(int, js_setting, (const char *key, char *out, int capacity), {
     const value = Module.fmvHost.setting(UTF8ToString(key));
@@ -49,7 +55,7 @@ EM_JS(void, js_set_setting, (const char *key, const char *value),
       { Module.fmvHost.setSetting(UTF8ToString(key), UTF8ToString(value)); });
 
 constexpr int kDefaultOversampling = 2;
-constexpr char kFirstPreset[] = "PD Crystal Motion"; // the patch whose effects docs/fx-chain.png shows
+constexpr char kFirstPreset[] = "Randomizer"; // a pad that changes randomly on every note
 
 std::string setting(const char *key) {
     char buffer[256];
@@ -64,7 +70,7 @@ bool lessNoCase(const std::string &a, const std::string &b) {
     });
 }
 
-class WebController final : public Controller {
+class WebController final : public Controller, public NoPresetFiles {
 public:
     WebController() {
         const ParamTable &table = paramTable();
@@ -73,18 +79,30 @@ public:
         examples_ = factoryPresets();
         std::sort(examples_.begin(), examples_.end(),
                   [](const FactoryPreset &a, const FactoryPreset &b) { return lessNoCase(a.name, b.name); });
-        for (const FactoryPreset &preset : examples_)
-            library_.push_back({preset.name, "Factory"});
-        theme_ = setting("theme");
+        for (const FactoryPreset &preset : examples_) {
+            PresetEntry entry{preset.name, {}, true, {}};
+            MemoryReader reader{preset.data.data(), preset.data.size()};
+            const clap_istream_t stream = memoryIn(reader);
+            readPresetInfo(&stream, entry.info);
+            library_.push_back(std::move(entry));
+        }
+        settings_.theme = setting("theme");
         const std::string glow = setting("glow");
-        glow_ = glow.empty() ? 0.5 : std::clamp(std::atof(glow.c_str()), 0.0, 1.0);
-        handleSize_ = std::clamp(std::atoi(setting("handleSize").c_str()), 0, 2);
+        settings_.glow = glow.empty() ? EditorSettings::kDefaultGlow : std::clamp(std::atof(glow.c_str()), 0.0, 1.0);
+        settings_.handleSize = std::clamp(std::atoi(setting("handleSize").c_str()), 0, EditorSettings::kMaxHandleSize);
         const std::string hue = setting("hue");
-        hue_ = hue.empty() ? -1.0 : std::min(std::atof(hue.c_str()), 1.0);
+        settings_.accentHue = hue.empty() ? -1.0 : std::min(std::atof(hue.c_str()), 1.0);
         const std::string links = setting("linkIntensity");
-        links_ = links.empty() ? 0.75 : std::clamp(std::atof(links.c_str()), 0.0, 1.0);
+        settings_.linkIntensity =
+            links.empty() ? EditorSettings::kDefaultLinkIntensity : std::clamp(std::atof(links.c_str()), 0.0, 1.0);
+        const std::string grid = setting("gridIntensity");
+        settings_.gridIntensity =
+            grid.empty() ? EditorSettings::kDefaultGridIntensity : std::clamp(std::atof(grid.c_str()), 0.0, 1.0);
+        settings_.seqFull = setting("seqFull") != "0";
+        settings_.tintedCards = setting("tintedCards") == "1";
         const std::string tempo = setting("tempo");
         tempo_ = tempo.empty() ? kDefaultTempo : clampTempo(std::atof(tempo.c_str()));
+        layout_.keysCollapsed = setting("keysCollapsed") == "1";
     }
 
     const ParamValues &values() const { return values_; }
@@ -106,7 +124,12 @@ public:
     }
     UiLayout &layout() override { return layout_; }
     void layoutChanged() override { js_layout_changed(); }
-    void playNote(int note, bool on) override { js_note(note, on); }
+    // Kept in the browser's storage, as the plugin keeps it in the user's settings: the page opens with it.
+    void keysCollapsedSet(bool collapsed) override { js_set_setting("keysCollapsed", collapsed ? "1" : "0"); }
+    void playNote(int note, bool on, int velocity) override { js_note(note, on, velocity); }
+    void auditionNote(int note, bool on) override { js_audition(note, on); }
+    void auditionBend(double semitones) override { js_audition_bend(semitones); }
+    void playSeqPreview(bool on, double from) override { js_seq_preview(on ? 1 : 0, from); }
     // The view asks every poll; only a change goes to the worklet.
     void setScope(int op, int cycles) override {
         if (op == scopeOp_ && cycles == scopeCycles_)
@@ -115,8 +138,10 @@ public:
         scopeCycles_ = cycles;
         js_scope(op, cycles);
     }
+    PresetStore &presetStore() override { return *this; }
 
-    // Init and loading an example start the undo history over, as in the plugin.
+    // The presets: the built-in examples, from memory (NoPresetFiles has no file to load or save, nor a folder to
+    // show). Init and loading an example start the undo history over, as in the plugin.
     void resetPreset() override {
         const ParamTable &table = paramTable();
         for (int i = 0; i < kParamCount; ++i)
@@ -127,11 +152,21 @@ public:
         setPreset(L"");
         clearHistory();
     }
-    bool loadPreset(const std::wstring &) override { return false; }
-    bool savePreset(const std::wstring &) override { return false; }
-    void choosePreset(bool) override { js_toast(tr(Str::DemoNoFiles)); }
-    bool writesPresetFiles() const override { return false; }
-    void rescanPresets() override {}
+    void choosePreset(PresetDialog) override { js_toast(tr(Str::DemoNoFiles)); }
+    void chooseTuning(bool) override { js_toast(tr(Str::DemoNoTuningFiles)); }
+    // No MTS-ESP: the patch's own tuning alone (a factory preset's).
+    TuningStatus tuningStatus() const override { return withPatchTuning(*this, layout_, {}); }
+    // Every example is built in, as a factory preset: NoPresetFiles' presetWritable() is false.
+    // Favorites and the recent examples, for as long as the page.
+    bool presetFavorite(int index) const override {
+        return std::find(favorites_.begin(), favorites_.end(), index) != favorites_.end();
+    }
+    void setPresetFavorite(int index, bool on) override {
+        favorites_.erase(std::remove(favorites_.begin(), favorites_.end(), index), favorites_.end());
+        if (on)
+            favorites_.push_back(index);
+    }
+    std::vector<int> recentPresets() const override { return recent_; }
     const std::vector<PresetEntry> &presets() const override { return library_; }
     int presetIndex() const override {
         for (size_t i = 0; i < examples_.size(); ++i)
@@ -152,17 +187,22 @@ public:
             return false;
         values_ = values;
         replaceLayout(layout);
+        if (layout.savedTempo > 0.0f) // the page plays an example at the tempo it was saved at
+            setTempo(layout.savedTempo);
         js_all_params(values_.data(), kParamCount);
         layoutChanged();
         setPreset(fileOf(index));
         clearHistory();
+        recent_.erase(std::remove(recent_.begin(), recent_.end(), index), recent_.end());
+        recent_.insert(recent_.begin(), index);
+        if (recent_.size() > 12)
+            recent_.resize(12);
         return true;
     }
     std::wstring presetFolder() const override {
         const std::string name = tr(Str::DemoPresetFolder);
         return std::wstring(name.begin(), name.end()); // the browser shows a folder as far as it is ASCII
     }
-    void openPresetFolder() override { js_toast(tr(Str::DemoNoFiles)); }
 
     int oversampling() const override { return oversampling_; }
     void setOversampling(int factor) override {
@@ -174,39 +214,19 @@ public:
     void setMpe(bool on) override { mpe_ = on; }
     int mpeBendRange() const override { return mpeBendRange_; }
     void setMpeBendRange(int semitones) override { mpeBendRange_ = std::clamp(semitones, 1, 96); }
-    std::string theme() const override { return theme_; }
-    void setTheme(const std::string &name) override {
-        theme_ = name;
-        js_set_setting("theme", name.c_str());
-    }
-    double accentHue() const override { return hue_; }
-    void setAccentHue(double hue) override {
-        hue_ = hue < 0.0 ? -1.0 : std::clamp(hue, 0.0, 1.0);
-        js_set_setting("hue", std::to_string(hue_).c_str());
-    }
-    double glow() const override { return glow_; }
-    void setGlow(double amount) override {
-        glow_ = std::clamp(amount, 0.0, 1.0);
-        js_set_setting("glow", std::to_string(glow_).c_str());
-    }
-    int handleSize() const override { return handleSize_; }
-    void setHandleSize(int size) override {
-        handleSize_ = std::clamp(size, 0, 2);
-        js_set_setting("handleSize", std::to_string(handleSize_).c_str());
-    }
-    double linkIntensity() const override { return links_; }
-    void setLinkIntensity(double amount) override {
-        links_ = std::clamp(amount, 0.0, 1.0);
-        js_set_setting("linkIntensity", std::to_string(links_).c_str());
-    }
-    // The page stands in for a host's transport: the editor's title bar shows its tempo, which the page hands the
-    // synth and keeps in the browser's storage.
+    EditorSettings editorSettings() const override { return settings_; }
+    // The page stands in for a host's transport: its tempo is the synth's own, never the host's (the title bar shows
+    // no H), which the title bar shows to set and the page hands the synth and keeps in the browser's storage.
     bool hasTempo() const override { return true; }
     double tempo() const override { return tempo_; }
     void setTempo(double bpm) override {
         tempo_ = clampTempo(bpm);
         js_tempo(tempo_);
     }
+    bool tempoSync() const override { return false; }
+    double ownTempo() const override { return tempo_; }
+    void setOwnTempo(double bpm) override { setTempo(bpm); }
+    void openManual() override { js_open(kManualUrl); } // in a tab of its own
 
     // Opens on an example rather than Init, so the first note sounds like something; nothing to undo yet.
     void start() {
@@ -222,6 +242,26 @@ protected:
         js_param(index, value);
     }
     void performEndEdit(int) override {}
+    // Each setting that changed goes into the browser's storage, a key each.
+    void storeEditorSettings(const EditorSettings &settings) override {
+        if (settings.theme != settings_.theme)
+            js_set_setting("theme", settings.theme.c_str());
+        if (settings.accentHue != settings_.accentHue)
+            js_set_setting("hue", std::to_string(settings.accentHue).c_str());
+        if (settings.glow != settings_.glow)
+            js_set_setting("glow", std::to_string(settings.glow).c_str());
+        if (settings.handleSize != settings_.handleSize)
+            js_set_setting("handleSize", std::to_string(settings.handleSize).c_str());
+        if (settings.linkIntensity != settings_.linkIntensity)
+            js_set_setting("linkIntensity", std::to_string(settings.linkIntensity).c_str());
+        if (settings.gridIntensity != settings_.gridIntensity)
+            js_set_setting("gridIntensity", std::to_string(settings.gridIntensity).c_str());
+        if (settings.seqFull != settings_.seqFull)
+            js_set_setting("seqFull", settings.seqFull ? "1" : "0");
+        if (settings.tintedCards != settings_.tintedCards)
+            js_set_setting("tintedCards", settings.tintedCards ? "1" : "0");
+        settings_ = settings;
+    }
 
 private:
     // Where an example lives, as far as presetFile() goes: a made-up path in a made-up folder.
@@ -242,17 +282,14 @@ private:
     int scopeCycles_ = 2;
     std::vector<FactoryPreset> examples_;
     std::vector<PresetEntry> library_;
+    std::vector<int> favorites_, recent_;
     Telemetry received_{};
     double stampMs_ = 0.0;
     bool heard_ = false;
     int oversampling_ = kDefaultOversampling;
     bool mpe_ = false;
     int mpeBendRange_ = 48;
-    std::string theme_;
-    double glow_ = 0.5;
-    double hue_ = -1.0; // the theme's own
-    int handleSize_ = 0;
-    double links_ = 0.75;
+    EditorSettings settings_;
     double tempo_ = kDefaultTempo;
 };
 
@@ -261,8 +298,8 @@ std::unique_ptr<View> view;
 Resources resources;
 std::vector<MenuItem> menu; // the context menu last asked for
 
-Modifiers mods(int shift, int ctrl) {
-    return {shift != 0, ctrl != 0};
+Modifiers mods(int shift, int ctrl, int alt) {
+    return {shift != 0, ctrl != 0, alt != 0};
 }
 
 } // namespace
@@ -300,16 +337,16 @@ EMSCRIPTEN_KEEPALIVE int ui_ctrl(int held) {
     return view->setCtrl(held != 0) ? 1 : 0;
 }
 
-EMSCRIPTEN_KEEPALIVE int ui_mouse_move(float x, float y, int shift, int ctrl) {
-    return view->mouseMove({x, y}, mods(shift, ctrl)) ? 1 : 0;
+EMSCRIPTEN_KEEPALIVE int ui_mouse_move(float x, float y, int shift, int ctrl, int alt) {
+    return view->mouseMove({x, y}, mods(shift, ctrl, alt)) ? 1 : 0;
 }
 
-EMSCRIPTEN_KEEPALIVE void ui_mouse_down(float x, float y, int shift, int ctrl) {
-    view->mouseDown({x, y}, mods(shift, ctrl));
+EMSCRIPTEN_KEEPALIVE void ui_mouse_down(float x, float y, int shift, int ctrl, int alt) {
+    view->mouseDown({x, y}, mods(shift, ctrl, alt));
 }
 
-EMSCRIPTEN_KEEPALIVE void ui_mouse_up(float x, float y, int shift, int ctrl) {
-    view->mouseUp({x, y}, mods(shift, ctrl));
+EMSCRIPTEN_KEEPALIVE void ui_mouse_up(float x, float y, int shift, int ctrl, int alt) {
+    view->mouseUp({x, y}, mods(shift, ctrl, alt));
 }
 
 // The page lost the mouse mid-drag: the drag ends without dropping anything (as WM_CAPTURECHANGED in the plugin).
@@ -330,12 +367,13 @@ EMSCRIPTEN_KEEPALIVE void ui_mouse_leave() {
     view->mouseLeave();
 }
 
-EMSCRIPTEN_KEEPALIVE void ui_double_click(float x, float y, int shift, int ctrl) {
-    view->doubleClick({x, y}, mods(shift, ctrl));
+EMSCRIPTEN_KEEPALIVE void ui_double_click(float x, float y, int shift, int ctrl, int alt) {
+    view->doubleClick({x, y}, mods(shift, ctrl, alt));
 }
 
-EMSCRIPTEN_KEEPALIVE void ui_wheel(float x, float y, float steps, int shift, int ctrl) {
-    view->wheel({x, y}, steps, mods(shift, ctrl));
+// Alt too: over the SEQ view's roll, Alt+wheel zooms its rows.
+EMSCRIPTEN_KEEPALIVE void ui_wheel(float x, float y, float steps, int shift, int ctrl, int alt) {
+    view->wheel({x, y}, steps, {shift != 0, ctrl != 0, alt != 0});
 }
 
 // The wheel turned sideways (a touchpad swiped across): to the right for more than 0.
@@ -381,6 +419,11 @@ EMSCRIPTEN_KEEPALIVE int ui_dialog_open() {
     return view->dialogOpen() ? 1 : 0;
 }
 
+// An open list or menu, which takes Escape (as ui_dialog_key() takes it): 1 if one is open.
+EMSCRIPTEN_KEEPALIVE int ui_popup_open() {
+    return view->popupTakesEscape() ? 1 : 0;
+}
+
 EMSCRIPTEN_KEEPALIVE int ui_dialog_key(int key) {
     return view->dialogKey(static_cast<View::Key>(key)) ? 1 : 0;
 }
@@ -414,6 +457,11 @@ EMSCRIPTEN_KEEPALIVE int ui_cursor() {
 
 EMSCRIPTEN_KEEPALIVE void ui_undo() {
     view->undo();
+}
+
+// The SEQ view's keys (see View::seqKey()): a View::Key, by number; whether it took it.
+EMSCRIPTEN_KEEPALIVE int ui_seq_key(int key, int shift) {
+    return view->seqKey(static_cast<View::Key>(key), shift != 0) ? 1 : 0;
 }
 
 EMSCRIPTEN_KEEPALIVE void ui_redo() {

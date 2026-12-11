@@ -79,8 +79,9 @@ class Audio {
 public:
     Audio(const clap_plugin_t *plugin, bool silent, double tempo) : plugin_(plugin), silent_(silent), tempo_(tempo) {
         transport_.header = {sizeof(transport_), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
-        // Playing from the moment it starts, as a song would, for anchored LFOs.
-        transport_.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_TIME_SIGNATURE | CLAP_TRANSPORT_IS_PLAYING |
+        // Stopped at the song's start, as a host's transport before it plays: a sequencer set to Host waits for its Play
+        // button, and anchored LFOs run free.
+        transport_.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_TIME_SIGNATURE |
                            CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
         transport_.tempo = tempo;
         transport_.tsig_num = 4;
@@ -279,11 +280,7 @@ private:
             clap_process_t process{};
             process.steady_time = steadyTime_;
             process.frames_count = n;
-            // The beats go on from where they were at the tempo set now, which the editor may change as it plays.
-            const double seconds = static_cast<double>(steadyTime_) / rate_;
-            transport_.tempo = tempo();
-            transport_.song_pos_seconds = static_cast<clap_sectime>(std::llround(seconds * CLAP_SECTIME_FACTOR));
-            transport_.song_pos_beats = static_cast<clap_beattime>(std::llround(beats_ * CLAP_BEATTIME_FACTOR));
+            transport_.tempo = tempo(); // which the editor may change as it plays; the position stays at the start
             process.transport = &transport_;
             process.audio_outputs = &output;
             process.audio_outputs_count = 1;
@@ -298,7 +295,6 @@ private:
                 out[2 * (done + i) + 1] = std::clamp(right_[i], -1.0f, 1.0f);
             }
             steadyTime_ += n;
-            beats_ += n / rate_ * transport_.tempo / 60.0;
             done += n;
         }
     }
@@ -314,7 +310,6 @@ private:
     // Audio thread only.
     bool processing_ = false;
     int64_t steadyTime_ = 0;
-    double beats_ = 0.0; // where the transport is, in beats
     clap_event_transport_t transport_{};
     std::vector<float> left_, right_;
     std::vector<clap_event_midi_t> pending_;
@@ -377,6 +372,19 @@ struct App {
 
 App app;
 
+// The plugin's timers (timer-support), as the window's timers, numbered from kFirstTimer.
+constexpr UINT_PTR kFirstTimer = 100;
+const clap_host_timer_support_t kHostTimers = {
+    [](const clap_host_t *, uint32_t periodMs, clap_id *id) {
+        static clap_id next = 0;
+        if (!app.window || !SetTimer(app.window, kFirstTimer + next, periodMs, nullptr))
+            return false;
+        *id = next++;
+        return true;
+    },
+    [](const clap_host_t *, clap_id id) { return app.window && KillTimer(app.window, kFirstTimer + id) != 0; },
+};
+
 const clap_host_gui_t kHostGui = {
     [](const clap_host_t *) {}, // resize_hints_changed: asked for again at each resize
     [](const clap_host_t *, uint32_t width, uint32_t height) {
@@ -406,6 +414,8 @@ const clap_host_t kHost = {
     [](const clap_host_t *, const char *id) -> const void * {
         if (std::strcmp(id, CLAP_EXT_GUI) == 0)
             return &kHostGui;
+        if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0)
+            return &kHostTimers;
         return std::strcmp(id, fmvibe::kExtHostTempo) == 0 ? &kHostTempo : nullptr;
     },
     [](const clap_host_t *) { // request_restart
@@ -429,11 +439,13 @@ SIZE frameSize(HWND window) {
 // A client area the editor fills: its width for the size given, or less where that would be taller.
 void fitEditor(uint32_t &width, uint32_t &height) {
     const uint32_t room = height;
+    height = 0; // the width's height: a height given would have the plugin follow it where it moved further
     app.gui->adjust_size(app.plugin, &width, &height);
     clap_gui_resize_hints_t hints{};
     if (height > room && app.gui->get_resize_hints(app.plugin, &hints) && hints.aspect_ratio_height > 0) {
         width = static_cast<uint32_t>(static_cast<uint64_t>(room) * hints.aspect_ratio_width /
                                       hints.aspect_ratio_height);
+        height = 0;
         app.gui->adjust_size(app.plugin, &width, &height);
     }
 }
@@ -512,7 +524,8 @@ void releaseKeys() {
 }
 
 // The host's loop, before a key reaches the window that has the keyboard: true when the piano took it. Keys the
-// editor takes while a value is typed, and Enter and Escape while one of its dialogs is open, never come here (its
+// editor takes while a value is typed, Enter and Escape while one of its dialogs is open and Escape while one of its
+// lists or menus is, never come here (its
 // hook empties them), nor Ctrl+Z over the editor.
 bool playKey(const MSG &msg) {
     if ((msg.message != WM_KEYDOWN && msg.message != WM_KEYUP) || !msg.hwnd ||
@@ -574,6 +587,14 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case kMsgRestart:
         restartPlugin();
         return 0;
+    case WM_TIMER:
+        if (wParam >= kFirstTimer) {
+            if (const auto *timers = static_cast<const clap_plugin_timer_support_t *>(
+                    app.plugin->get_extension(app.plugin, CLAP_EXT_TIMER_SUPPORT)))
+                timers->on_timer(app.plugin, static_cast<clap_id>(wParam - kFirstTimer));
+            return 0;
+        }
+        break;
     case kMsgResize:
         if (app.editorOpen)
             resizeClient(static_cast<uint32_t>(wParam), static_cast<uint32_t>(lParam));

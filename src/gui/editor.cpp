@@ -25,11 +25,37 @@ namespace {
 constexpr wchar_t kClassName[] = L"FMVibeEditor";
 constexpr UINT_PTR kPollTimer = 1;
 constexpr UINT kPollMs = 15; // about 60 frames a second: Windows timers tick every 15.6 ms
-constexpr uint32_t kMinWidth = 600;
-constexpr uint32_t kMaxWidth = 3600;
+constexpr int kScreenMargin = 16; // room around the editor for the host's window frame
 constexpr UINT kPresetMessage = WM_APP + 1; // posted, so the dialog opens after the mouse gesture ends
+constexpr UINT kTuningMessage = WM_APP + 2; // likewise the tuning file dialog
 
 int liveEditors = 0;
+
+// The monitor's work area, less room for the host's window frame. Without a window, the main monitor's.
+RECT workArea(HWND window) {
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    const HMONITOR monitor = window ? MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)
+                                    : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (GetMonitorInfoW(monitor, &info))
+        return info.rcWork;
+    return RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+}
+
+// A size scaled down, as far as it takes, to sit within the monitor's work area, its proportions kept.
+void keepOnScreen(uint32_t &width, uint32_t &height, HWND window) {
+    const RECT area = workArea(window);
+    const int availableWidth = static_cast<int>(area.right - area.left) - 2 * kScreenMargin;
+    const int availableHeight = static_cast<int>(area.bottom - area.top) - 2 * kScreenMargin;
+    if (width == 0 || height == 0 || availableWidth <= 0 || availableHeight <= 0)
+        return;
+    const float scale = std::min({1.0f, static_cast<float>(availableWidth) / static_cast<float>(width),
+                                  static_cast<float>(availableHeight) / static_cast<float>(height)});
+    if (scale >= 1.0f)
+        return;
+    width = static_cast<uint32_t>(std::max(1.0f, std::floor(static_cast<float>(width) * scale)));
+    height = static_cast<uint32_t>(std::max(1.0f, std::floor(static_cast<float>(height) * scale)));
+}
 
 // Hosts keep the keyboard, so a hook on the editors' thread watches the keys it takes in, and hands
 // the undo and redo shortcuts to an editor under the mouse; see Editor::shortcut().
@@ -40,9 +66,35 @@ HHOOK keyboardHook = nullptr;
 // off the queue first; see Editor::typedKey().
 HHOOK messageHook = nullptr;
 
+// Alt let go of on its own puts the window it went to (the host's, or the editor's top-level window) into Windows'
+// keyboard menu mode, which holds the mouse until a left or right click ends it: the middle button does nothing
+// meanwhile, so the SEQ roll's middle-button pan went dead after an Alt+wheel zoom. Alt held for the mouse here
+// (Alt+wheel zooms the roll's rows, Alt+drag sets a band's Q or moves a note off the grid) isn't for a menu, so a
+// press of a key no keyboard has (0xE8, unassigned) goes with it, which makes Alt part of a combination, as AutoHotkey's
+// menu mask key does: let go of, it opens no menu. Once a time Alt goes down: the keyboard hook clears it as Alt goes up.
+// Only while the editor's top-level window is in front, where the menu would open: the key goes to the window in front,
+// and the wheel reaches an editor behind another window too, whose Alt (for its own use, or Alt+Tab's) isn't ours.
+bool altMasked = false;
+void maskAltMenu(HWND hwnd) {
+    if (GetAsyncKeyState(VK_MENU) >= 0) {
+        altMasked = false;
+        return;
+    }
+    if (altMasked || GetForegroundWindow() != GetAncestor(hwnd, GA_ROOT))
+        return;
+    altMasked = true;
+    INPUT press[2]{};
+    press[0].type = press[1].type = INPUT_KEYBOARD;
+    press[0].ki.wVk = press[1].ki.wVk = 0xE8;
+    press[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, press, sizeof(INPUT));
+}
+
 LRESULT CALLBACK watchKeys(int code, WPARAM key, LPARAM flags) {
     if (code == HC_ACTION) { // not HC_NOREMOVE: a key peeked at comes again when it is taken
         const bool up = (static_cast<uint32_t>(flags) & 0x80000000u) != 0;
+        if (up && (key == VK_MENU || key == VK_LMENU || key == VK_RMENU)) // the next Alt is masked afresh
+            altMasked = false;
         for (Editor *editor : hookedEditors)
             if (editor->shortcut(key, up))
                 return 1; // the host doesn't see it
@@ -136,8 +188,12 @@ std::string clipboardText(HWND owner) {
     return utf8;
 }
 
-Modifiers modifiers() {
-    return {GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_MENU) < 0};
+// The modifiers held with a mouse message, from the key flags it carries (`keys`, its MK_ bits): GetKeyState() would
+// read this thread's idea of the keys, which no key message updates while the host has the keyboard (in another
+// thread or process), so Ctrl+wheel and Shift+click went unseen until the editor was clicked. Alt has no flag: its
+// state as the keyboard has it now.
+Modifiers modifiers(WPARAM keys) {
+    return {(keys & MK_SHIFT) != 0, (keys & MK_CONTROL) != 0, GetAsyncKeyState(VK_MENU) < 0};
 }
 
 // A modal loop (a file dialog, a message box, a menu) lets the host go on meanwhile, and it may close the editor, or
@@ -188,6 +244,9 @@ Editor::Editor(Controller &controller) : controller_(controller), view_(controll
     width_ = static_cast<uint32_t>(std::lround(View::kWidth * controller_.layout().zoom * dpiScale_));
     height_ = 0;
     fit(width_, height_);
+    keepOnScreen(width_, height_, nullptr); // a saved size that no longer fits opens within the screen
+    askedWidth_ = width_;
+    fittedHeight_ = view_.height();
 }
 
 Editor::~Editor() {
@@ -220,27 +279,76 @@ void Editor::size(uint32_t &width, uint32_t &height) const {
     height = height_;
 }
 
-void Editor::constrain(uint32_t &width, uint32_t &height, float viewHeight) {
-    width = std::clamp(width, kMinWidth, kMaxWidth);
-    height = static_cast<uint32_t>(std::lround(width * viewHeight / View::kWidth));
+float Editor::systemScale() { return GetDpiForSystem() / 96.0f; }
+
+void Editor::setScale(double scale) {
+    if (scale <= 0.0)
+        return;
+    const float dpiScale = static_cast<float>(scale);
+    if (std::fabs(dpiScale - dpiScale_) < 1e-3f)
+        return;
+    const float previous = dpiScale_;
+    dpiScale_ = dpiScale;
+    uint32_t width = static_cast<uint32_t>(std::lround(width_ * dpiScale_ / previous));
+    uint32_t height = 0;
+    fit(width, height);
+    keepOnScreen(width, height, hwnd_);
+    askedWidth_ = width; // the host then sets it (setSize()), the zoom kept
+    if (width != width_ || height != height_)
+        controller_.requestEditorSize(width, height);
 }
 
 void Editor::fit(uint32_t &width, uint32_t &height) const {
-    constrain(width, height, view_.height());
+    constrain(width, height, view_.height(), width_, height_);
+}
+
+void Editor::fitLayout() {
+    // A window the host keeps at other proportions than the view's (maximized, say) would ask, from its width, for a
+    // window far taller, held to the screen: the width the view is drawn at is its zoom, and only a change to its
+    // proportions asks for another size.
+    const float viewHeight = view_.height();
+    if (viewHeight == fittedHeight_)
+        return;
+    uint32_t width = drawnWidth(width_, height_, fittedHeight_);
+    uint32_t height = 0;
+    fittedHeight_ = viewHeight;
+    fit(width, height);
+    keepOnScreen(width, height, hwnd_);
+    askedWidth_ = width; // a size the screen held down is no new zoom when the host sets it
+    if (width != width_ || height != height_)
+        controller_.requestEditorSize(width, height);
+}
+
+void Editor::setZoom(float zoom) {
+    const float wanted = View::kWidth * std::clamp(zoom, kMinZoom, kMaxZoom) * dpiScale_;
+    uint32_t width = static_cast<uint32_t>(std::lround(wanted));
+    uint32_t height = 0;
+    fit(width, height);
+    keepOnScreen(width, height, hwnd_);
+    // Held down by the screen or the editor's widths, the zoom is what the size gives; else as asked.
+    controller_.layout().zoom = width == static_cast<uint32_t>(std::lround(wanted))
+                                    ? std::clamp(zoom, kMinZoom, kMaxZoom)
+                                    : width / (View::kWidth * dpiScale_);
+    resized_ = true;
+    askedWidth_ = width; // the host then sets it (setSize()), the zoom kept
+    fittedHeight_ = view_.height();
+    if (width != width_ || height != height_)
+        controller_.requestEditorSize(width, height);
 }
 
 bool Editor::setSize(uint32_t width, uint32_t height) {
     fit(width, height);
     width_ = width;
     height_ = height;
-    // The size asked for to follow the DPI keeps the zoom, even where the size is held to its limits: moved back to
-    // the monitor it came from, the editor then comes back at the size it had.
-    if (width != dpiWidth_) {
+    fittedHeight_ = view_.height();
+    // A size the editor asked for, held down to the screen or changed with the DPI, keeps the zoom as it was; a size
+    // the host chose, as a window dragged, is the zoom now.
+    if (width != askedWidth_) {
         const float zoom = width / (View::kWidth * dpiScale_);
         resized_ = resized_ || std::fabs(zoom - controller_.layout().zoom) > 1e-4f;
         controller_.layout().zoom = zoom;
+        askedWidth_ = width;
     }
-    dpiWidth_ = 0;
     if (hwnd_)
         SetWindowPos(hwnd_, nullptr, 0, 0, static_cast<int>(width), static_cast<int>(height),
                      SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
@@ -275,14 +383,15 @@ void Editor::followDpi() {
     const float dpiScale = dpi / 96.0f;
     if (std::fabs(dpiScale - dpiScale_) < 1e-3f)
         return;
+    const float previous = dpiScale_;
     dpiScale_ = dpiScale;
-    uint32_t width = static_cast<uint32_t>(std::lround(View::kWidth * controller_.layout().zoom * dpiScale_));
+    uint32_t width = static_cast<uint32_t>(std::lround(width_ * dpiScale_ / previous));
     uint32_t height = 0;
     fit(width, height);
-    if (width != width_ || height != height_) {
-        dpiWidth_ = width;
-        controller_.requestEditorSize(width, height); // the host then sets it (setSize()), at the same zoom
-    }
+    keepOnScreen(width, height, hwnd_);
+    askedWidth_ = width; // the host then sets it (setSize()), the zoom kept
+    if (width != width_ || height != height_)
+        controller_.requestEditorSize(width, height);
 }
 
 bool Editor::show(bool visible) {
@@ -342,14 +451,17 @@ LRESULT Editor::handle(UINT message, WPARAM wParam, LPARAM lParam) {
         followDpi();
         return 0;
     case kPresetMessage:
-        browsePreset(wParam != 0);
+        browsePreset(static_cast<PresetDialog>(wParam));
+        return 0;
+    case kTuningMessage:
+        browseTuning(wParam != 0);
         return 0;
     case WM_MOUSEMOVE: {
         if (!trackingLeave_) {
             TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd_, 0};
             trackingLeave_ = TrackMouseEvent(&track) != FALSE;
         }
-        const bool changed = view_.mouseMove(toView(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)), modifiers());
+        const bool changed = view_.mouseMove(toView(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)), modifiers(wParam));
         updateCursor();
         if (changed) // else nothing to paint again: the poll timer paints what animates meanwhile
             invalidate();
@@ -365,14 +477,15 @@ LRESULT Editor::handle(UINT message, WPARAM wParam, LPARAM lParam) {
         invalidate();
         return 0;
     case WM_LBUTTONDOWN:
+        maskAltMenu(hwnd_); // Alt held for the drag: no menu once it is let go of
         SetCapture(hwnd_);
-        view_.mouseDown(toView(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)), modifiers());
+        view_.mouseDown(toView(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)), modifiers(wParam));
         syncFocus();
         updateCursor();
         invalidate();
         return 0;
     case WM_LBUTTONUP:
-        view_.mouseUp(toView(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)), modifiers());
+        view_.mouseUp(toView(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)), modifiers(wParam));
         if (GetCapture() == hwnd_)
             ReleaseCapture();
         updateCursor();
@@ -387,14 +500,16 @@ LRESULT Editor::handle(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_LBUTTONDBLCLK:
         // Stands in for the second WM_LBUTTONDOWN, so capture like one: a key it presses
         // must still see its button-up.
+        maskAltMenu(hwnd_);
         SetCapture(hwnd_);
-        view_.doubleClick(toView(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)), modifiers());
+        view_.doubleClick(toView(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)), modifiers(wParam));
         syncFocus();
         updateCursor();
         invalidate();
         return 0;
     case WM_MBUTTONDOWN:
     case WM_MBUTTONDBLCLK: // a quick second press is a press too
+        maskAltMenu(hwnd_);
         SetCapture(hwnd_); // the drag goes on outside the window
         view_.middleDown(toView(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)));
         syncFocus();
@@ -416,14 +531,17 @@ LRESULT Editor::handle(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_MOUSEWHEEL: {
+        maskAltMenu(hwnd_); // Alt+wheel zooms the SEQ roll's rows: no menu once Alt is let go of
         POINT p{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         ScreenToClient(hwnd_, &p);
-        view_.wheel(toView(p.x, p.y), GET_WHEEL_DELTA_WPARAM(wParam) / static_cast<float>(WHEEL_DELTA), modifiers());
+        view_.wheel(toView(p.x, p.y), GET_WHEEL_DELTA_WPARAM(wParam) / static_cast<float>(WHEEL_DELTA),
+                    modifiers(GET_KEYSTATE_WPARAM(wParam)));
         syncFocus();
         invalidate();
         return 0;
     }
     case WM_MOUSEHWHEEL: { // a tilted wheel, or a touchpad swiped across: to the right for more than 0
+        maskAltMenu(hwnd_);
         POINT p{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         ScreenToClient(hwnd_, &p);
         view_.wheelAcross(toView(p.x, p.y), GET_WHEEL_DELTA_WPARAM(wParam) / static_cast<float>(WHEEL_DELTA));
@@ -604,9 +722,54 @@ void Editor::paint() {
         invalidate();
 }
 
+namespace {
+
+// A pencil from its tip at the lower left (the hot spot) up to the right, black outlined in white: Windows has no pen
+// among its cursors. Made once, as a 32 x 32 monochrome cursor from its AND and XOR masks.
+HCURSOR penCursor() {
+    static const HCURSOR cursor = [] {
+        constexpr int kSize = 32;
+        BYTE andMask[kSize * kSize / 8], xorMask[kSize * kSize / 8];
+        std::fill(std::begin(andMask), std::end(andMask), BYTE{0xFF}); // all transparent
+        std::fill(std::begin(xorMask), std::end(xorMask), BYTE{0x00});
+        const float tipX = 1.5f, tipY = 29.5f, endX = 25.5f, endY = 5.5f;
+        const float dx = endX - tipX, dy = endY - tipY, length = std::sqrt(dx * dx + dy * dy);
+        for (int y = 0; y < kSize; ++y)
+            for (int x = 0; x < kSize; ++x) {
+                const float px = x + 0.5f - tipX, py = y + 0.5f - tipY;
+                const float along = (px * dx + py * dy) / length;      // from the tip toward the end
+                const float across = std::abs(px * dy - py * dx) / length;
+                if (along < -1.0f || along > length + 1.0f)
+                    continue;
+                const float radius = along < 7.0f ? std::max(along, 0.0f) / 7.0f * 3.0f : 3.0f; // its point, then its body
+                const bool black = across <= radius && along >= 0.0f && along <= length &&
+                                   !(along > 6.5f && along < 7.5f) && !(along > length - 4.0f && along < length - 3.0f);
+                const bool white = !black && across <= radius + 1.3f;
+                if (!black && !white)
+                    continue;
+                const int byte = (y * kSize + x) / 8;
+                const BYTE bit = static_cast<BYTE>(0x80 >> (x % 8));
+                andMask[byte] &= static_cast<BYTE>(~bit); // drawn
+                if (white)
+                    xorMask[byte] |= bit;
+            }
+        return CreateCursor(GetModuleHandleW(nullptr), 1, 30, kSize, kSize, andMask, xorMask);
+    }();
+    return cursor;
+}
+
+} // namespace
+
 void Editor::updateCursor() {
     LPCWSTR id = IDC_ARROW;
     switch (view_.cursor()) {
+    case CursorKind::Pen:
+        if (const HCURSOR pen = penCursor()) {
+            SetCursor(pen);
+            return;
+        }
+        id = IDC_CROSS;
+        break;
     case CursorKind::Arrow:
         id = IDC_ARROW;
         break;
@@ -660,11 +823,11 @@ bool Editor::key(WPARAM key, LPARAM flags) {
         case VK_DELETE:
             view_.typeKey(View::Key::Delete);
             return true;
-        case VK_LEFT:
-            view_.typeKey(View::Key::Left, shift);
+        case VK_LEFT: // with Ctrl, a word at a time
+            view_.typeKey(ctrl ? View::Key::WordLeft : View::Key::Left, shift);
             return true;
         case VK_RIGHT:
-            view_.typeKey(View::Key::Right, shift);
+            view_.typeKey(ctrl ? View::Key::WordRight : View::Key::Right, shift);
             return true;
         case VK_HOME:
             view_.typeKey(View::Key::Home, shift);
@@ -678,6 +841,9 @@ bool Editor::key(WPARAM key, LPARAM flags) {
         case VK_DOWN:
             view_.typeKey(View::Key::Down);
             return true;
+        case VK_TAB:
+            view_.typeKey(shift ? View::Key::BackTab : View::Key::Tab);
+            return true;
         default: {
             // The character the key makes with the current layout and modifiers, if any. Flag 4
             // leaves the keyboard state alone, so dead keys still work for the host afterwards.
@@ -690,8 +856,9 @@ bool Editor::key(WPARAM key, LPARAM flags) {
         }
         }
     }
-    // A dialog open over the editor: Enter confirms it, Escape cancels it. Other keys go on to the host.
-    if (view_.dialogOpen() && (key == VK_RETURN || key == VK_ESCAPE))
+    // A dialog open over the editor: Enter confirms it, Escape cancels it. An open list or menu: Escape closes it.
+    // Other keys go on to the host.
+    if (dialogKeyFor(key))
         return view_.dialogKey(key == VK_RETURN ? View::Key::Enter : View::Key::Escape);
     if (ctrl && (key == 'Y' || (key == 'Z' && GetKeyState(VK_SHIFT) < 0))) {
         view_.redo();
@@ -701,13 +868,44 @@ bool Editor::key(WPARAM key, LPARAM flags) {
         view_.undo();
         return true;
     }
+    // The SEQ view's: Ctrl+A picks every note, the arrows move those picked, Ctrl+C, Ctrl+X and Ctrl+V copy, cut and
+    // paste them, and Ctrl+D duplicates them.
+    if (const std::optional<View::Key> seq = seqKeyOf(key, ctrl))
+        return view_.seqKey(*seq, shift);
     return false;
 }
 
+std::optional<View::Key> Editor::seqKeyOf(WPARAM key, bool ctrl) {
+    if (ctrl)
+        return key == 'A'   ? std::optional(View::Key::SelectAll)
+               : key == 'C' ? std::optional(View::Key::Copy)
+               : key == 'X' ? std::optional(View::Key::Cut)
+               : key == 'V' ? std::optional(View::Key::Paste)
+               : key == 'D' ? std::optional(View::Key::Duplicate)
+                            : std::nullopt;
+    switch (key) {
+    case VK_LEFT:
+        return View::Key::Left;
+    case VK_RIGHT:
+        return View::Key::Right;
+    case VK_UP:
+        return View::Key::Up;
+    case VK_DOWN:
+        return View::Key::Down;
+    case VK_DELETE:
+        return View::Key::Delete;
+    default:
+        return std::nullopt;
+    }
+}
+
 // Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes, while the mouse is over the editor in the active
-// window, so the host's own shortcuts work everywhere else. A shortcut's key going up is taken too.
+// window, so the host's own shortcuts work everywhere else; so do the SEQ view's keys (see View::seqKey()), Ctrl+A,
+// Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D, the arrows and Delete, when it takes them. A shortcut's key going up is taken too.
 bool Editor::shortcut(WPARAM key, bool up) {
-    if (key != 'Z' && key != 'Y')
+    const bool undoKey = key == 'Z' || key == 'Y';
+    if (!undoKey && key != 'A' && key != 'C' && key != 'X' && key != 'V' && key != 'D' && key != VK_LEFT && key != VK_RIGHT && key != VK_UP &&
+        key != VK_DOWN && key != VK_DELETE)
         return false;
     if (up) {
         const bool taken = shortcutKey_ == key;
@@ -715,18 +913,24 @@ bool Editor::shortcut(WPARAM key, bool up) {
             shortcutKey_ = 0;
         return taken;
     }
-    if (!hwnd_ || view_.typing() || GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0 ||
-        !IsWindowVisible(hwnd_) || GetForegroundWindow() != GetAncestor(hwnd_, GA_ROOT))
+    const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+    if (!hwnd_ || view_.typing() || (undoKey && !ctrl) || GetKeyState(VK_MENU) < 0 || !IsWindowVisible(hwnd_) ||
+        GetForegroundWindow() != GetAncestor(hwnd_, GA_ROOT))
         return false;
     POINT p;
     GetCursorPos(&p);
     const HWND under = WindowFromPoint(p);
     if (under != hwnd_ && !IsChild(hwnd_, under))
         return false;
-    if (key == 'Y' || GetKeyState(VK_SHIFT) < 0)
+    if (!undoKey) { // the SEQ view's, if it takes it
+        const std::optional<View::Key> seq = seqKeyOf(key, ctrl);
+        if (!seq || !view_.seqKey(*seq, GetKeyState(VK_SHIFT) < 0))
+            return false;
+    } else if (key == 'Y' || GetKeyState(VK_SHIFT) < 0) {
         view_.redo();
-    else
+    } else {
         view_.undo();
+    }
     shortcutKey_ = key;
     invalidate();
     return true;
@@ -735,13 +939,14 @@ bool Editor::shortcut(WPARAM key, bool up) {
 // While a value is typed, a key for the window around the editor comes here straight off the queue, as
 // WM_KEYDOWN would bring it, and the host's loop never sees it; nor the key going up.
 bool Editor::typedKey(const MSG &msg) {
-    if (!hwnd_ || !msg.hwnd || (msg.hwnd != hwnd_ && GetAncestor(msg.hwnd, GA_ROOT) != GetAncestor(hwnd_, GA_ROOT)))
+    if (!hwnd_ || !msg.hwnd)
         return false;
     const auto code = static_cast<uint8_t>(msg.wParam);
+    if (msg.message != WM_KEYUP && !keysFor(msg.hwnd)) // a key taken here goes up here, wherever the mouse went since
+        return false;
     switch (msg.message) {
     case WM_KEYDOWN:
-        if (!(view_.typing() || (view_.dialogOpen() && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE))) ||
-            isModifier(msg.wParam))
+        if (!(view_.typing() || dialogKeyFor(msg.wParam)) || isModifier(msg.wParam))
             return false;
         typedKeys_.set(code);
         key(msg.wParam, msg.lParam);
@@ -760,6 +965,38 @@ bool Editor::typedKey(const MSG &msg) {
     }
 }
 
+// Whether a dialog or an open list or menu takes the key (see View::dialogKey()): Enter and Escape for a dialog,
+// Escape for a list or menu while nothing is dragged (else the key goes on to the host).
+bool Editor::dialogKeyFor(WPARAM key) const {
+    return (view_.dialogOpen() && (key == VK_RETURN || key == VK_ESCAPE)) ||
+           (key == VK_ESCAPE && view_.popupTakesEscape());
+}
+
+// A key sent to this editor, or to the host's window around it. Where that window shows other editors too (a host may
+// show several plugins in one), a key sent to one of them is that one's, and one sent to the window itself is for the
+// editor being typed in or else the one under the mouse: Enter pressed elsewhere doesn't answer a question open here.
+bool Editor::keysFor(HWND to) const {
+    if (to == hwnd_ || IsChild(hwnd_, to))
+        return true;
+    const HWND root = GetAncestor(hwnd_, GA_ROOT);
+    if (GetAncestor(to, GA_ROOT) != root)
+        return false;
+    bool alone = true;
+    for (const Editor *other : hookedEditors) {
+        if (other == this || !other->hwnd_)
+            continue;
+        if (to == other->hwnd_ || IsChild(other->hwnd_, to))
+            return false;
+        alone = alone && GetAncestor(other->hwnd_, GA_ROOT) != root;
+    }
+    if (alone || view_.typing())
+        return true;
+    POINT p;
+    GetCursorPos(&p);
+    const HWND under = WindowFromPoint(p);
+    return under == hwnd_ || IsChild(hwnd_, under);
+}
+
 void Editor::syncFocus() {
     if (!hwnd_)
         return;
@@ -776,19 +1013,28 @@ void Editor::syncFocus() {
     }
 }
 
-void Editor::choosePreset(bool save) {
+void Editor::choosePreset(PresetDialog dialog) {
     if (hwnd_)
-        PostMessageW(hwnd_, kPresetMessage, save ? 1 : 0, 0);
+        PostMessageW(hwnd_, kPresetMessage, static_cast<WPARAM>(dialog), 0);
+}
+
+void Editor::chooseTuning(bool mapping) {
+    if (hwnd_)
+        PostMessageW(hwnd_, kTuningMessage, mapping ? 1 : 0, 0);
 }
 
 namespace {
 
-// The shell's file dialog, opened in `folder` every time. (An OPENFILENAME's initial folder gives way to the folder the
-// host's last file dialog was left in, whatever plugin opened it.) The path picked, empty if the user cancels; nullopt
-// where the dialog can't run on this thread (COM set up for another apartment, say), for the older one instead.
-std::optional<std::wstring> shellFileDialog(HWND owner, bool save, const std::wstring &folder, const std::wstring &name,
-                                            const std::wstring &title, const std::wstring &presets,
-                                            const std::wstring &all) {
+// The shell's file dialog, opened in `folder` every time (or where it was left, with none). (An OPENFILENAME's initial
+// folder gives way to the folder the host's last file dialog was left in, whatever plugin opened it.) It lists the files
+// `pattern` matches (`*.fmv`, or several apart by semicolons), as `kinds` names them, or all. The path picked, empty if the
+// user cancels; nullopt where the dialog can't run on this thread (COM set up for another apartment, say), for the older
+// one instead. With `multiple`, an open dialog takes several files, every one picked coming back.
+std::optional<std::vector<std::wstring>> shellFileDialog(HWND owner, bool save, const std::wstring &folder,
+                                                         const std::wstring &name, const std::wstring &title,
+                                                         const std::wstring &kinds, const std::wstring &pattern,
+                                                         const std::wstring &all, bool multiple = false) {
+    multiple = multiple && !save;
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(com))
         return std::nullopt;
@@ -799,14 +1045,15 @@ std::optional<std::wstring> shellFileDialog(HWND owner, bool save, const std::ws
     if (FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&dialog))))
         return std::nullopt;
-    const COMDLG_FILTERSPEC types[] = {{presets.c_str(), L"*.fmv"}, {all.c_str(), L"*.*"}};
+    const COMDLG_FILTERSPEC types[] = {{kinds.c_str(), pattern.c_str()}, {all.c_str(), L"*.*"}};
     dialog->SetFileTypes(2, types);
-    dialog->SetDefaultExtension(L"fmv");
+    if (pattern == L"*.fmv") // a preset's: a name typed without it takes it
+        dialog->SetDefaultExtension(L"fmv");
     dialog->SetTitle(title.c_str());
     FILEOPENDIALOGOPTIONS options = 0;
     dialog->GetOptions(&options);
     options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR |
-               (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST);
+               (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST) | (multiple ? FOS_ALLOWMULTISELECT : 0);
     dialog->SetOptions(options);
     if (!folder.empty()) {
         IShellItem *start = nullptr;
@@ -817,63 +1064,148 @@ std::optional<std::wstring> shellFileDialog(HWND owner, bool save, const std::ws
     }
     if (!name.empty())
         dialog->SetFileName(name.c_str());
-    std::wstring path;
-    if (SUCCEEDED(dialog->Show(owner))) {
-        IShellItem *result = nullptr;
-        if (SUCCEEDED(dialog->GetResult(&result))) {
-            PWSTR picked = nullptr;
-            if (SUCCEEDED(result->GetDisplayName(SIGDN_FILESYSPATH, &picked))) {
-                path = picked;
-                CoTaskMemFree(picked);
-            }
-            result->Release();
+    std::vector<std::wstring> paths;
+    auto take = [&](IShellItem *item) {
+        PWSTR picked = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &picked))) {
+            paths.emplace_back(picked);
+            CoTaskMemFree(picked);
         }
+    };
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IFileOpenDialog *open = nullptr;
+        IShellItemArray *results = nullptr;
+        if (multiple && SUCCEEDED(dialog->QueryInterface(IID_PPV_ARGS(&open))) &&
+            SUCCEEDED(open->GetResults(&results))) {
+            DWORD count = 0;
+            results->GetCount(&count);
+            for (DWORD n = 0; n < count; ++n) {
+                IShellItem *item = nullptr;
+                if (SUCCEEDED(results->GetItemAt(n, &item))) {
+                    take(item);
+                    item->Release();
+                }
+            }
+            results->Release();
+        } else {
+            IShellItem *result = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&result))) {
+                take(result);
+                result->Release();
+            }
+        }
+        if (open)
+            open->Release();
     }
     dialog->Release();
-    return path;
+    return paths;
 }
 
 } // namespace
 
-void Editor::browsePreset(bool save) {
+void Editor::browsePreset(PresetDialog what) {
+    const bool save = what == PresetDialog::Save, sysex = what == PresetDialog::ImportDx7;
     const ModalGuard guard(alive_); // the dialogs below run modal loops
     // Both start in the preset folder (the scan makes it if need be); saving suggests the preset's name.
-    controller_.rescanPresets();
-    const std::wstring folder = controller_.presetFolder();
-    const std::wstring name = save && controller_.presetIndex() >= 0 ? widen(controller_.presetName()) : std::wstring();
-    const std::wstring title = widen(tr(save ? Str::DialogSavePreset : Str::DialogLoadPreset));
-    const std::wstring presets = widen(tr(Str::DialogPresetFiles)), all = widen(tr(Str::DialogAllFiles));
-    std::optional<std::wstring> picked = shellFileDialog(hwnd_, save, folder, name, title, presets, all);
+    PresetStore &store = controller_.presetStore();
+    store.rescanPresets();
+    const std::wstring folder = store.presetFolder();
+    const std::wstring name = save && store.presetIndex() >= 0 ? widen(store.presetName()) : std::wstring();
+    const std::wstring title =
+        widen(tr(save ? Str::DialogSavePreset : sysex ? Str::DialogImportDx7 : Str::DialogLoadPreset));
+    // A preset's file, or a DX7 sysex file to import (see PluginCore::importDx7()); then any file.
+    const std::wstring kinds = widen(tr(sysex ? Str::DialogDx7Files : Str::DialogPresetFiles));
+    const std::wstring all = widen(tr(Str::DialogAllFiles));
+    // Sysex files are imported several at a time.
+    std::optional<std::vector<std::wstring>> picked =
+        shellFileDialog(hwnd_, save, folder, name, title, kinds, sysex ? L"*.syx" : L"*.fmv", all, sysex);
     if (!guard.alive())
         return;
     if (!picked) { // the older dialog, which starts there unless the host's last dialog was left elsewhere
         // Filter pairs are NUL-separated, and the list ends with a double NUL (the last one the string's own).
-        const std::wstring filter = presets + L'\0' + L"*.fmv" + L'\0' + all + L'\0' + L"*.*" + L'\0';
+        const std::wstring filter =
+            kinds + L'\0' + (sysex ? L"*.syx" : L"*.fmv") + L'\0' + all + L'\0' + L"*.*" + L'\0';
+        // Room for many files' names: several come back as their folder and then each name, NUL after each and a
+        // second NUL at the end; one as its path.
+        std::vector<wchar_t> path(sysex ? 32768 : MAX_PATH, L'\0');
+        wcsncpy_s(path.data(), path.size(), name.c_str(), _TRUNCATE);
+        OPENFILENAMEW dialog{};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = hwnd_;
+        dialog.lpstrFilter = filter.c_str();
+        dialog.lpstrFile = path.data();
+        dialog.nMaxFile = static_cast<DWORD>(path.size());
+        dialog.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
+        dialog.lpstrDefExt = sysex ? L"syx" : L"fmv";
+        dialog.lpstrTitle = title.c_str();
+        dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST) |
+                       (sysex ? OFN_ALLOWMULTISELECT | OFN_EXPLORER : 0);
+        const bool ok = save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog);
+        if (!guard.alive())
+            return;
+        picked.emplace();
+        if (ok) {
+            const std::wstring first(path.data());
+            std::vector<std::wstring> names;
+            for (const wchar_t *at = path.data() + first.size() + 1; sysex && *at; at += wcslen(at) + 1)
+                names.emplace_back(at);
+            if (names.empty())
+                picked->push_back(first);
+            for (const std::wstring &file : names)
+                picked->push_back(first + (first.ends_with(L'\\') ? L"" : L"\\") + file); // a drive's root ends in one
+        }
+    }
+    if (picked->empty() || picked->front().empty())
+        return;
+    if (sysex) {
+        // Into a folder an earlier import made: the editor's confirm dialog asks first, and imports them.
+        if (!view_.askImportOverwrite(*picked)) {
+            const std::string said = View::importDx7Said(store.importDx7(*picked), picked->size());
+            if (!said.empty() && guard.alive())
+                MessageBoxW(hwnd_, widen(said).c_str(), L"FMVibe", MB_ICONWARNING);
+        }
+    } else if (save) {
+        if (!store.savePreset(picked->front()))
+            MessageBoxW(hwnd_, widen(tr(Str::DialogWriteFailed)).c_str(), L"FMVibe", MB_ICONWARNING);
+    } else if (!store.loadPreset(picked->front())) {
+        MessageBoxW(hwnd_, widen(tr(Str::DialogNotPreset)).c_str(), L"FMVibe", MB_ICONWARNING);
+    }
+    if (guard.alive())
+        invalidate();
+}
+
+// A scale or tuning, or a keyboard mapping, into the patch: the dialog starts where it was left last.
+void Editor::browseTuning(bool mapping) {
+    const ModalGuard guard(alive_);
+    const std::wstring title = widen(tr(mapping ? Str::DialogLoadMapping : Str::DialogLoadTuning));
+    const std::wstring kinds = widen(tr(mapping ? Str::DialogMappingFiles : Str::DialogTuningFiles));
+    const std::wstring pattern = mapping ? L"*.kbm" : L"*.scl;*.ascl;*.tun";
+    const std::wstring all = widen(tr(Str::DialogAllFiles));
+    std::optional<std::wstring> picked;
+    if (std::optional<std::vector<std::wstring>> shell = shellFileDialog(hwnd_, false, {}, {}, title, kinds, pattern, all))
+        picked = shell->empty() ? std::wstring() : shell->front();
+    if (!guard.alive())
+        return;
+    if (!picked) { // the older dialog
+        const std::wstring filter = kinds + L'\0' + pattern + L'\0' + all + L'\0' + L"*.*" + L'\0';
         wchar_t path[MAX_PATH] = L"";
-        wcsncpy_s(path, name.c_str(), _TRUNCATE);
         OPENFILENAMEW dialog{};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = hwnd_;
         dialog.lpstrFilter = filter.c_str();
         dialog.lpstrFile = path;
         dialog.nMaxFile = MAX_PATH;
-        dialog.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
-        dialog.lpstrDefExt = L"fmv";
         dialog.lpstrTitle = title.c_str();
-        dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
-        const bool ok = save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog);
+        dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST;
+        const bool ok = GetOpenFileNameW(&dialog);
         if (!guard.alive())
             return;
         picked = ok ? std::wstring(path) : std::wstring();
     }
     if (picked->empty())
         return;
-    if (save) {
-        if (!controller_.savePreset(*picked))
-            MessageBoxW(hwnd_, widen(tr(Str::DialogWriteFailed)).c_str(), L"FMVibe", MB_ICONWARNING);
-    } else if (!controller_.loadPreset(*picked)) {
-        MessageBoxW(hwnd_, widen(tr(Str::DialogNotPreset)).c_str(), L"FMVibe", MB_ICONWARNING);
-    }
+    if (const std::optional<std::string> why = controller_.loadTuningFile(*picked))
+        MessageBoxW(hwnd_, widen(*why).c_str(), L"FMVibe", MB_ICONWARNING);
     if (guard.alive())
         invalidate();
 }

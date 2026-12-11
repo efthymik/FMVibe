@@ -22,12 +22,23 @@ const velocityLabel = document.getElementById('velocity');
 const ctx = canvas.getContext('2d');
 const draw = createCanvas2d(ctx);
 
-const CURSORS = ['default', 'pointer', 'ns-resize', 'ew-resize', 'move', 'text']; // gui::CursorKind
+// gui::CursorKind: the last a pencil, its tip at the lower left the hot spot.
+const PEN_CURSOR =
+  'url("data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'24\' height=\'24\' viewBox=\'0 0 24 24\'>' +
+      '<path d=\'M2 22l1.5-5.5L16 4l4 4L7.5 20.5z\' fill=\'black\' stroke=\'white\' stroke-width=\'1.5\' ' +
+      'stroke-linejoin=\'round\'/></svg>'
+  ) +
+  '") 2 22, crosshair';
+const CURSORS = ['default', 'pointer', 'ns-resize', 'ew-resize', 'move', 'text', PEN_CURSOR];
 const TYPING_KEYS = { // View::Key
   Enter: 0, NumpadEnter: 0, Escape: 1, Backspace: 2, Delete: 3, ArrowLeft: 4, ArrowRight: 5, Home: 6, End: 7,
   ArrowUp: 9, ArrowDown: 10,
 };
+const WORD_KEYS = { ArrowLeft: 17, ArrowRight: 18 }; // View::Key: Word Left, Word Right (Ctrl, or Option on a Mac)
 const SELECT_ALL = 8;
+const SEQ_CTRL_KEYS = { KeyA: SELECT_ALL, KeyC: 11, KeyX: 12, KeyV: 13, KeyD: 16 }; // View::Key: Select All, Copy, Cut, Paste, Duplicate
 
 // --- Audio --------------------------------------------------------------------------------------------------
 
@@ -140,9 +151,20 @@ const host = {
     pending = []; // all of them, as they are now
     send({type: 'all', values}, [values.buffer]);
   },
-  note(key, on, velocity = 100) { // the editor's keyboard plays at 100, as the plugin's does
+  // The editor's keyboard plays at 100, as the plugin's does; `audition`, a note the SEQ view plays to be heard alone.
+  note(key, on, velocity = 100, audition = false) {
     flush(); // after the edits made before it
-    send({type: 'note', key, on, velocity});
+    send({type: 'note', key, on, velocity, audition});
+  },
+  // The notes the SEQ view plays to be heard alone, bent (a note bend's point dragged in its roll).
+  auditionBend(semitones) {
+    send({type: 'auditionBend', semitones});
+  },
+  // The SEQ view's Play button: the sequencer plays its pattern whatever Play says, from the pattern's step `from`
+  // (-1 for the loop's start), or stops.
+  seqPreview(on, from) {
+    flush(); // after the edits made before it
+    send({type: 'seqPreview', on, from});
   },
   scope(op, cycles) {
     scopeAsked = {type: 'scope', op, cycles};
@@ -175,6 +197,36 @@ const host = {
   },
 };
 
+// --- Tempo --------------------------------------------------------------------------------------------------
+
+// The page stands in for a host's transport: its tempo is what synced LFOs, delays and sweeps follow. The editor's
+// title bar shows it, to drag, scroll or type (ui.cpp hands it here), and it is kept in the browser's storage like
+// the theme, which the editor reads it from too. An example saved at a tempo sets it as it loads, the first one too
+// as the editor starts, so this comes before the editor does.
+const TEMPO_MIN = 20;
+const TEMPO_MAX = 999;
+let tempo = 140;
+
+function clampTempo(bpm) {
+  return Math.min(TEMPO_MAX, Math.max(TEMPO_MIN, Math.round(bpm * 100) / 100));
+}
+
+function setTempo(bpm) {
+  if (!Number.isFinite(bpm))
+    return;
+  tempo = clampTempo(bpm);
+  send({type: 'tempo', bpm: tempo});
+  host.setSetting('tempo', String(tempo));
+}
+
+{
+  const stored = parseFloat(host.setting('tempo') ?? '');
+  if (Number.isFinite(stored))
+    tempo = clampTempo(stored);
+}
+
+// --- The editor's start -------------------------------------------------------------------------------------
+
 let ui;
 let dirty = true;
 let viewWidth = 1;  // the editor's size in its own units; resize() asks it
@@ -195,10 +247,7 @@ try {
 function resize() {
   viewWidth = ui._ui_width();
   viewHeight = ui._ui_height();
-  const room = stage.clientWidth - 32;
-  const below = document.querySelector('footer').offsetHeight + 34;
-  const roomHeight = window.innerHeight - editorFrame.getBoundingClientRect().top - window.scrollY - below;
-  const width = Math.max(300, Math.min(room, Math.max(roomHeight, 400) * viewWidth / viewHeight, 1800));
+  const width = fullscreen() ? fullscreenWidth() : pageWidth();
   const height = width * viewHeight / viewWidth;
   canvas.style.width = `${width}px`;
   canvas.style.height = `${height}px`;
@@ -221,6 +270,34 @@ function resize() {
     }
   }
   dirty = true;
+}
+
+function pageWidth() {
+  stage.style.padding = '';
+  const room = stage.clientWidth - 32;
+  const below = document.querySelector('footer').offsetHeight + 20; // and its margins (style.css)
+  const roomHeight = window.innerHeight - editorFrame.getBoundingClientRect().top - window.scrollY - below;
+  return Math.max(300, Math.min(room, Math.max(roomHeight, 400) * viewWidth / viewHeight, 1800));
+}
+
+// In full screen, the whole screen, keeping the editor's shape, but for the top right corner, where the button that
+// leaves it sits: in the bars either side of the editor, or above and below it, or in a strip kept for it where they
+// are too narrow.
+function fullscreenWidth() {
+  const corner = 52; // the button's 36 px and its margins (style.css)
+  const roomWidth = window.innerWidth;
+  const roomHeight = window.innerHeight;
+  const shape = viewWidth / viewHeight;
+  let right = 0;
+  let top = 0;
+  if (roomWidth / roomHeight > shape) { // bars either side
+    if ((roomWidth - roomHeight * shape) / 2 < corner)
+      right = corner;
+  } else if ((roomHeight - roomWidth / shape) / 2 < corner) {
+    top = corner;
+  }
+  stage.style.padding = `${top}px ${right}px 0 0`;
+  return Math.max(300, Math.min(roomWidth - right, (roomHeight - top) * shape));
 }
 
 function paint() {
@@ -298,9 +375,9 @@ canvas.addEventListener('mousedown', (e) => {
   const [x, y] = lastPoint = viewPoint(e);
   // The second press of a double-click is one, as in Windows' WM_LBUTTONDBLCLK.
   if (e.detail === 2)
-    ui._ui_double_click(x, y, e.shiftKey, ctrlOf(e));
+    ui._ui_double_click(x, y, e.shiftKey, ctrlOf(e), e.altKey);
   else
-    ui._ui_mouse_down(x, y, e.shiftKey, ctrlOf(e));
+    ui._ui_mouse_down(x, y, e.shiftKey, ctrlOf(e), e.altKey);
   afterInput();
 });
 
@@ -308,7 +385,7 @@ window.addEventListener('mousemove', (e) => {
   if (!dragging && !panning && e.target !== canvas)
     return;
   const [x, y] = lastPoint = viewPoint(e);
-  afterInput(ui._ui_mouse_move(x, y, e.shiftKey, ctrlOf(e)) !== 0);
+  afterInput(ui._ui_mouse_move(x, y, e.shiftKey, ctrlOf(e), e.altKey) !== 0);
 });
 
 window.addEventListener('mouseup', (e) => {
@@ -325,7 +402,7 @@ window.addEventListener('mouseup', (e) => {
     return;
   dragging = false;
   const [x, y] = viewPoint(e);
-  ui._ui_mouse_up(x, y, e.shiftKey, ctrlOf(e));
+  ui._ui_mouse_up(x, y, e.shiftKey, ctrlOf(e), e.altKey);
   if (e.target !== canvas)
     ui._ui_mouse_leave();
   afterInput();
@@ -353,7 +430,7 @@ canvas.addEventListener('wheel', (e) => {
     return;
   const [x, y] = viewPoint(e);
   if (delta !== 0)
-    ui._ui_wheel(x, y, -notchesOf(e, delta), e.shiftKey, ctrlOf(e));
+    ui._ui_wheel(x, y, -notchesOf(e, delta), e.shiftKey, ctrlOf(e), e.altKey);
   if (across !== 0)
     ui._ui_wheel_across(x, y, notchesOf(e, across));
   afterInput();
@@ -363,27 +440,36 @@ canvas.addEventListener('wheel', (e) => {
 
 // One finger works the editor: on something that drags (a knob, a card's title, a handle) it drags it, elsewhere
 // over a panel that scrolls (the effects, the source cards, the MODS view's rows, a list) it pans it, and a tap is a
-// click, two quick ones a double-click (see View::touchDown()). Two fingers pan what scrolls between them, as the
-// middle button drags it. A long press opens the menu a right-click would.
+// click, two quick ones a double-click (see View::touchDown()). A long press opens the menu a right-click would.
+// Two fingers are the page's: they scroll and zoom it as the browser does (the canvas's touch-action lets it), so a
+// phone can always scroll past the editor. A second finger landing ends what the first was doing, dropping nothing,
+// and the editor hears no more of either until every finger is lifted; a finger left over once the other lifts scrolls
+// nothing more, unless the page is scrolling already.
 const TOUCH_SLOP = 10;         // CSS pixels a finger may jitter and still tap
 const DOUBLE_TAP_MS = 400;
-let touchMode = null;          // 'one', 'two', or 'done' until the fingers left over are lifted
+let touchMode = null;          // 'one'; 'page' while two fingers are the browser's; 'done' until the fingers left over are lifted
 let touchId = null;            // the one finger's
 let touchStart = [0, 0];       // where it landed, in CSS pixels
 let touchMoved = false;
-let touchPoint = [0, 0];       // where it, or the middle of two, last was, in the editor's units
+let touchPoint = [0, 0];       // where it last was, in the editor's units
 let lastTap = null;            // {time, x, y}: the tap before, for a double one
-
-function touchMiddle(e) {
-  const [a, b] = [e.touches[0], e.touches[1]];
-  return viewPoint({clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2});
-}
 
 function touchOf(list) {
   for (const t of list)
     if (t.identifier === touchId)
       return t;
   return null;
+}
+
+// More than one finger down: the editor lets go of the first, its drag ending where it is, as when the mouse is
+// taken away, and the browser has them.
+function touchToPage() {
+  if (touchMode === 'one') {
+    ui._ui_touch_cancel();
+    afterInput();
+  }
+  touchMode = 'page';
+  lastTap = null;
 }
 
 canvas.addEventListener('touchstart', (e) => {
@@ -394,39 +480,54 @@ canvas.addEventListener('touchstart', (e) => {
     touchStart = [t.clientX, t.clientY];
     touchMoved = false;
     const [x, y] = touchPoint = viewPoint(t);
-    const second = lastTap !== null && performance.now() - lastTap.time < DOUBLE_TAP_MS &&
-                   Math.hypot(x - lastTap.x, y - lastTap.y) < 2 * TOUCH_SLOP * viewWidth / canvas.getBoundingClientRect().width;
     const slop = TOUCH_SLOP * viewWidth / canvas.getBoundingClientRect().width;
+    const second = lastTap !== null && performance.now() - lastTap.time < DOUBLE_TAP_MS &&
+                   Math.hypot(x - lastTap.x, y - lastTap.y) < 2 * slop;
     touchMode = 'one';
     ui._ui_touch_down(x, y, second ? 1 : 0, slop);
     afterInput();
-    return;
   }
-  if (e.touches.length >= 2 && touchMode !== 'two' && touchMode !== 'done') {
-    e.preventDefault(); // no mouse events made up from it
-    touchMode = 'two';
-    lastTap = null;
-    const [x, y] = touchPoint = touchMiddle(e);
-    ui._ui_touch_pan_begin(x, y);
-    afterInput();
-  }
-}, {passive: false});
+  // Never prevented: the browser decides at a touch's start whether it may scroll, and two fingers' must.
+}, {passive: true});
+
+// The second finger may land off the canvas, where the canvas hears no touchstart of its own. Two fingers are the
+// page's whatever one finger was left doing (after a long press's menu, or left over from two before).
+document.addEventListener('touchstart', (e) => {
+  if (e.touches.length > 1)
+    touchToPage();
+}, {passive: true});
+// And the last finger may be lifted off it.
+for (const kind of ['touchend', 'touchcancel']) {
+  document.addEventListener(kind, (e) => {
+    if (e.touches.length === 0 && touchMode !== 'one')
+      touchMode = null;
+  }, {passive: true});
+}
 
 canvas.addEventListener('touchmove', (e) => {
-  if (touchMode === null)
-    return;
-  e.preventDefault();
+  // A second finger, or the browser scrolling already (a move it won't let be cancelled, past where a browser starts
+  // a scroll; one in its slop may come so without one): the page's, never the page scrolling while a knob turns.
   if (touchMode === 'one') {
     const t = touchOf(e.touches);
-    if (!t)
-      return;
-    touchMoved ||= Math.hypot(t.clientX - touchStart[0], t.clientY - touchStart[1]) > TOUCH_SLOP;
-    const [x, y] = touchPoint = viewPoint(t);
-    afterInput(ui._ui_touch_move(x, y) !== 0);
-  } else if (touchMode === 'two' && e.touches.length >= 2) {
-    const [x, y] = touchPoint = touchMiddle(e);
-    afterInput(ui._ui_touch_pan_move(x, y) !== 0);
+    const far = t !== null && Math.hypot(t.clientX - touchStart[0], t.clientY - touchStart[1]) > 2 * TOUCH_SLOP;
+    if (e.touches.length > 1 || (!e.cancelable && far))
+      touchToPage();
   }
+  // A finger left over from two while the page isn't scrolling: neither the page's nor the editor's until it is lifted.
+  if (touchMode === 'page' && e.touches.length < 2 && e.cancelable)
+    touchMode = 'done';
+  if (touchMode === 'page' || touchMode === null)
+    return; // the browser's: it scrolls or zooms the page
+  if (e.cancelable)
+    e.preventDefault(); // one finger is the editor's, never the page's scrolling
+  if (touchMode !== 'one')
+    return;
+  const t = touchOf(e.touches);
+  if (!t)
+    return;
+  touchMoved ||= Math.hypot(t.clientX - touchStart[0], t.clientY - touchStart[1]) > TOUCH_SLOP;
+  const [x, y] = touchPoint = viewPoint(t);
+  afterInput(ui._ui_touch_move(x, y) !== 0);
 }, {passive: false});
 
 canvas.addEventListener('touchend', (e) => {
@@ -438,22 +539,20 @@ canvas.addEventListener('touchend', (e) => {
     lastTap = touchMoved ? null : {time: performance.now(), x: touchPoint[0], y: touchPoint[1]};
     afterInput();
     touchMode = e.touches.length > 0 ? 'done' : null;
-  } else if (touchMode === 'two' && e.touches.length < 2) {
-    ui._ui_touch_pan_end(touchPoint[0], touchPoint[1]);
-    afterInput();
-    touchMode = e.touches.length > 0 ? 'done' : null;
   } else if (e.touches.length === 0) {
     touchMode = null;
   }
 }, {passive: false});
 
 canvas.addEventListener('touchcancel', (e) => {
-  if (touchMode === 'one')
+  if (touchMode === 'one') {
     ui._ui_touch_cancel();
-  else if (touchMode === 'two')
-    ui._ui_touch_pan_end(touchPoint[0], touchPoint[1]);
-  afterInput();
-  touchMode = e.touches.length > 0 ? 'done' : null;
+    afterInput();
+  }
+  if (e.touches.length === 0)
+    touchMode = null;
+  else if (touchMode === 'one')
+    touchMode = 'done';
 });
 
 // --- Context menu -------------------------------------------------------------------------------------------
@@ -514,33 +613,6 @@ document.addEventListener('mousedown', (e) => {
   }
 });
 
-// --- Tempo --------------------------------------------------------------------------------------------------
-
-// The page stands in for a host's transport: its tempo is what synced LFOs, delays and sweeps follow. The editor's
-// title bar shows it, to drag, scroll or type (ui.cpp hands it here), and it is kept in the browser's storage like
-// the theme, which the editor reads it from too.
-const TEMPO_MIN = 20;
-const TEMPO_MAX = 999;
-let tempo = 140;
-
-function clampTempo(bpm) {
-  return Math.min(TEMPO_MAX, Math.max(TEMPO_MIN, Math.round(bpm * 100) / 100));
-}
-
-function setTempo(bpm) {
-  if (!Number.isFinite(bpm))
-    return;
-  tempo = clampTempo(bpm);
-  send({type: 'tempo', bpm: tempo});
-  host.setSetting('tempo', String(tempo));
-}
-
-{
-  const stored = parseFloat(host.setting('tempo') ?? '');
-  if (Number.isFinite(stored))
-    tempo = clampTempo(stored);
-}
-
 // --- Keyboard -----------------------------------------------------------------------------------------------
 
 // The computer keyboard's piano: by key position, so it works on any layout. A is C, W the C# above it...
@@ -581,8 +653,10 @@ window.addEventListener('keydown', (e) => {
     closeMenu();
     return;
   }
-  // A dialog over the editor takes Enter, which confirms it, and Escape, which cancels it.
-  if (!ui._ui_typing() && ui._ui_dialog_open() && (e.key === 'Enter' || e.key === 'Escape')) {
+  // A dialog over the editor takes Enter, which confirms it, and Escape, which cancels it; an open list or menu takes
+  // Escape, which closes it.
+  if (!ui._ui_typing() && ((ui._ui_dialog_open() && (e.key === 'Enter' || e.key === 'Escape')) ||
+                           (e.key === 'Escape' && ui._ui_popup_open()))) {
     e.preventDefault();
     ui._ui_dialog_key(TYPING_KEYS[e.key]);
     afterInput();
@@ -595,6 +669,8 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (ctrlOf(e) && e.code === 'KeyA')
       ui._ui_type_key(SELECT_ALL, 0);
+    else if ((e.ctrlKey || e.altKey) && e.key in WORD_KEYS)
+      ui._ui_type_key(WORD_KEYS[e.key], e.shiftKey ? 1 : 0);
     else if (e.code in TYPING_KEYS || e.key in TYPING_KEYS)
       ui._ui_type_key(TYPING_KEYS[e.code] ?? TYPING_KEYS[e.key], e.shiftKey ? 1 : 0);
     else if (!ctrlOf(e) && !e.altKey && [...e.key].length === 1)
@@ -610,6 +686,16 @@ window.addEventListener('keydown', (e) => {
       ui._ui_undo();
     afterInput();
     return;
+  }
+  // The SEQ view's keys: Ctrl+A picks every note, the arrows move those picked (Shift: an octave up or down), Ctrl+C,
+  // Ctrl+X and Ctrl+V copy, cut and paste them, and Ctrl+D duplicates them.
+  if (!e.altKey && ((ctrlOf(e) && e.code in SEQ_CTRL_KEYS) || (!ctrlOf(e) && (e.key.startsWith('Arrow') || e.key === 'Delete')))) {
+    const key = ctrlOf(e) ? SEQ_CTRL_KEYS[e.code] : TYPING_KEYS[e.key];
+    if (key !== undefined && ui._ui_seq_key(key, e.shiftKey ? 1 : 0) !== 0) {
+      e.preventDefault();
+      afterInput();
+      return;
+    }
   }
   if (ctrlOf(e) || e.altKey)
     return;
@@ -693,6 +779,53 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden)
     releaseAll();
 });
+
+// --- Full screen --------------------------------------------------------------------------------------------
+
+// The page, not the canvas alone, so the editor's menu and messages show over it. Safari before 16.4 has only the
+// webkit-prefixed calls, and an iPhone's Safari none for a page: there the button stays hidden.
+const fullscreenButton = document.getElementById('fullscreen');
+
+function fullscreen() {
+  return (document.fullscreenElement ?? document.webkitFullscreenElement ?? null) !== null;
+}
+
+function showFullscreen() {
+  const on = fullscreen();
+  document.documentElement.classList.toggle('fullscreen', on);
+  fullscreenButton.setAttribute('aria-pressed', on ? 'true' : 'false');
+  fullscreenButton.title = on ? 'Leave full screen' : 'Full screen';
+  if (on) {
+    // On a phone the editor is far wider than high: turned sideways, if the browser lets the page say so.
+    screen.orientation?.lock?.('landscape').catch(() => {});
+  } else {
+    try {
+      screen.orientation?.unlock?.();
+    } catch {
+      // not where it was never locked
+    }
+  }
+  resize();
+}
+
+if (document.fullscreenEnabled || document.webkitFullscreenEnabled) {
+  fullscreenButton.hidden = false;
+  fullscreenButton.addEventListener('click', () => {
+    const root = document.documentElement;
+    let asked;
+    try {
+      if (fullscreen())
+        asked = document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen();
+      else
+        asked = root.requestFullscreen ? root.requestFullscreen({navigationUI: 'hide'}) : root.webkitRequestFullscreen();
+    } catch (error) {
+      asked = Promise.reject(error);
+    }
+    Promise.resolve(asked).catch(() => showToast('The browser would not go full screen.'));
+  });
+  document.addEventListener('fullscreenchange', showFullscreen);
+  document.addEventListener('webkitfullscreenchange', showFullscreen);
+}
 
 window.addEventListener('resize', resize);
 // Moved to a screen of another pixel density, the page may keep its size: watch the density itself.

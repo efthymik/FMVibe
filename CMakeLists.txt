@@ -1,9 +1,18 @@
 cmake_minimum_required(VERSION 3.25)
-project(FMVibe VERSION 0.9 LANGUAGES CXX)
+project(FMVibe VERSION 0.19 LANGUAGES CXX)
+
+# A pre-release's label (beta.1, rc.1), which goes after the version with a dash; empty for a release. release.ps1
+# sets it with -Prerelease and clears it for the release that follows.
+set(FMVIBE_PRERELEASE "")
 
 # The version hosts are told and the settings dialog shows, for every target (the browser demo's too). Change it
-# in project() above.
-add_compile_definitions(FMVIBE_VERSION="${PROJECT_VERSION}")
+# in project() above, and the label in FMVIBE_PRERELEASE.
+if(FMVIBE_PRERELEASE)
+    set(FMVIBE_VERSION_TEXT "${PROJECT_VERSION}-${FMVIBE_PRERELEASE}")
+else()
+    set(FMVIBE_VERSION_TEXT "${PROJECT_VERSION}")
+endif()
+add_compile_definitions(FMVIBE_VERSION="${FMVIBE_VERSION_TEXT}")
 
 include(FetchContent)
 
@@ -25,6 +34,42 @@ set(FMVIBE_ENGINE_SOURCES
     src/effects.h
     src/envelope.h
     src/filter.h
+    src/fx/ampfx.cpp
+    src/fx/ampfx.h
+    src/fx/chorus.cpp
+    src/fx/chorus.h
+    src/fx/common.cpp
+    src/fx/common.h
+    src/fx/compressor.cpp
+    src/fx/compressor.h
+    src/fx/delay.cpp
+    src/fx/delay.h
+    src/fx/disperser.cpp
+    src/fx/disperser.h
+    src/fx/eq.cpp
+    src/fx/eq.h
+    src/fx/filterfx.cpp
+    src/fx/filterfx.h
+    src/fx/flanger.cpp
+    src/fx/flanger.h
+    src/fx/lofi.cpp
+    src/fx/lofi.h
+    src/fx/multidyn.cpp
+    src/fx/multidyn.h
+    src/fx/parameq.cpp
+    src/fx/parameq.h
+    src/fx/phaser.cpp
+    src/fx/phaser.h
+    src/fx/reverb.cpp
+    src/fx/reverb.h
+    src/fx/shaper.cpp
+    src/fx/shaper.h
+    src/fx/shifter.cpp
+    src/fx/shifter.h
+    src/fx/utility.cpp
+    src/fx/utility.h
+    src/fx/widener.cpp
+    src/fx/widener.h
     src/noise.h
     src/oversampler.h
     src/params.cpp
@@ -32,8 +77,11 @@ set(FMVIBE_ENGINE_SOURCES
     src/uistrings.cpp
     src/uistrings.h
     src/uistrings.inc
+    src/sequencer.cpp
     src/synth.cpp
     src/synth.h
+    src/tuningfile.cpp
+    src/tuningfile.h
     src/zerobuffer.cpp
     src/zerobuffer.h
     src/wavetable.cpp
@@ -59,13 +107,34 @@ function(fmvibe_factory_presets out)
     set(${out} ${generated} PARENT_SCOPE)
 endfunction()
 
+# The check that every param's id leads back to it (src/paramids.cpp), which takes MSVC half a minute: compiled in six
+# parts, as objects of their own, so the compiler works them out side by side. fmvibe_id_checks(targets...) makes
+# linking each of the targets wait for them. Their objects hold nothing, so nothing links them, and nothing compiles
+# after them: as a library's sources or linked into one, every file of the library would wait for them.
+function(fmvibe_id_checks)
+    foreach(part RANGE 5)
+        set(lib fmvibe-ids${part})
+        add_library(${lib} OBJECT ${PROJECT_SOURCE_DIR}/src/paramids.cpp)
+        target_compile_features(${lib} PRIVATE cxx_std_20)
+        target_compile_definitions(${lib} PRIVATE FMVIBE_ID_CHECK_PART=${part})
+        target_include_directories(${lib} PRIVATE ${PROJECT_SOURCE_DIR}/src)
+        target_link_libraries(${lib} PRIVATE clap)
+        if (MSVC)
+            target_compile_options(${lib} PRIVATE /W4 /permissive- /utf-8)
+        endif()
+        foreach(target IN LISTS ARGN)
+            set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS $<TARGET_OBJECTS:${lib}>)
+        endforeach()
+    endforeach()
+endfunction()
+
 # The browser demo (web/), built with Emscripten: `.\build-web.ps1`.
 if (EMSCRIPTEN)
     add_subdirectory(web)
     return()
 endif()
 
-# Elsewhere (Linux): the engine, the editor over Cairo, the quality test and the UI snapshots, without the plugins.
+# Elsewhere (Linux): the CLAP and VST3 plugins too, the engine, the editor over Cairo, the tests and the tools.
 if (NOT WIN32)
     include(cmake/linux.cmake)
     return()
@@ -101,24 +170,52 @@ add_library(fmvibe-core STATIC
     src/factory.cpp
     src/factory.h
     src/gui/arrange.h
+    src/gui/rateshape.h
     src/gui/canvas.cpp
     src/gui/canvas.h
     src/gui/controller.cpp
     src/gui/controller.h
     src/gui/dialogs.cpp
-    src/gui/fxgraph.cpp
+    src/gui/dx7.cpp
+    src/gui/dx7.h
+    src/gui/filterdisplay.cpp
+    src/gui/filterdisplay.h
     src/gui/fxgraph.h
+    src/gui/fxgraphmodel.cpp
+    src/gui/fxgraphmodel.h
+    src/gui/fxpanel.cpp
+    src/gui/fxpanel.h
     src/gui/icons.cpp
     src/gui/icons.h
-    src/gui/mods.cpp
+    src/gui/inspectorpanel.cpp
+    src/gui/inspectorpanel.h
+    src/gui/lists.h
+    src/gui/modulationmodel.cpp
+    src/gui/modulationmodel.h
+    src/gui/modspanel.cpp
+    src/gui/modspanel.h
+    src/gui/panel.h
+    src/gui/seqpanel.cpp
+    src/gui/seqpanel.h
     src/gui/layout.h
-    src/gui/routing.cpp
+    src/gui/patchedits.cpp
+    src/gui/patchedits.h
+    src/gui/tuningedits.cpp
+    src/gui/tuningedits.h
+    src/gui/presetbrowser.cpp
+    src/gui/presetbrowser.h
     src/gui/routing.h
-    src/gui/shapes.cpp
+    src/gui/routingmodel.cpp
+    src/gui/routingmodel.h
+    src/gui/routingpanel.cpp
+    src/gui/routingpanel.h
+    src/gui/shapeeditor.cpp
+    src/gui/shapeeditor.h
     src/gui/theme.cpp
     src/gui/theme.h
     src/gui/view.cpp
     src/gui/view.h
+    src/gui/widget.h
     src/remotepages.cpp
     src/remotepages.h
     src/sharedtelemetry.h
@@ -141,9 +238,15 @@ add_library(fmvibe-plugin STATIC
     src/usersettings.h
     src/gui/editor.cpp
     src/gui/editor.h
+    src/mtstuning.cpp
+    src/mtstuning.h
+    third_party/mts-esp/libMTSClient.cpp
+    third_party/mts-esp/libMTSClient.h
 )
 target_link_libraries(fmvibe-plugin PUBLIC fmvibe-core ole32 shell32 uuid) # ole32 and shell32: the file dialogs
 fmvibe_options(fmvibe-plugin)
+# ODDSound's MTS-ESP client, as it comes (see third_party/mts-esp): its warnings are its own.
+set_source_files_properties(third_party/mts-esp/libMTSClient.cpp PROPERTIES COMPILE_OPTIONS "/W0")
 
 add_library(FMVibe MODULE
     src/entry.cpp
@@ -182,6 +285,7 @@ set_target_properties(FMVibe-vst3 PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/vst3-implib
 )
 fmvibe_options(FMVibe-vst3)
+fmvibe_id_checks(FMVibe FMVibe-vst3)
 
 # `cmake --install` puts the plugins into <prefix>/CLAP and <prefix>/VST3. The presets set the prefix to
 # %LOCALAPPDATA%/Programs/Common, which holds the per-user CLAP and VST3 folders. Each is a component of its own, so
@@ -192,10 +296,10 @@ install(TARGETS FMVibe-vst3 LIBRARY DESTINATION VST3/FMVibe.vst3/Contents/x86_64
 enable_testing()
 
 # Headless host that loads the built plugin, plays notes and opens the editor.
-add_executable(fmvibe-smoke tests/smoke_host.cpp src/params.cpp src/uistrings.cpp)
-target_link_libraries(fmvibe-smoke PRIVATE clap)
-# For the param id helpers in params.h and the wordings in uistrings.h; the test still talks to the plugin only
-# through CLAP.
+add_executable(fmvibe-smoke tests/smoke_host.cpp src/params.cpp src/state.cpp src/uistrings.cpp src/usersettings.cpp)
+target_link_libraries(fmvibe-smoke PRIVATE clap shell32 ole32)
+# For the param id helpers in params.h, the wordings in uistrings.h and a state of its own to load (state.h); the
+# test still talks to the plugin only through CLAP.
 target_include_directories(fmvibe-smoke PRIVATE src)
 fmvibe_options(fmvibe-smoke)
 add_dependencies(fmvibe-smoke FMVibe)
@@ -212,7 +316,7 @@ add_test(NAME vst3 COMMAND fmvibe-vst3-smoke $<TARGET_FILE:FMVibe-vst3>)
 
 # Measures aliasing, zipper noise, clicks and the cost of oversampling on the engine.
 add_executable(fmvibe-quality tests/quality.cpp)
-target_link_libraries(fmvibe-quality PRIVATE fmvibe-core)
+target_link_libraries(fmvibe-quality PRIVATE fmvibe-plugin) # the engine, and the preset library's scan
 fmvibe_options(fmvibe-quality)
 add_test(NAME quality COMMAND fmvibe-quality)
 
@@ -222,14 +326,23 @@ target_link_libraries(fmvibe-uishot PRIVATE fmvibe-core windowscodecs ole32)
 fmvibe_options(fmvibe-uishot)
 
 # Both keep whole engines or editors (models and views) on the stack, a few at a time, which an unoptimized
-# build doesn't overlap: room for them beyond Windows' default megabyte. The quality test's effects checks hold a
-# dozen effects (about 300 KB each, the graph's buffers) and twice as many param sets in one function, which even
-# an optimized MSVC build doesn't overlap: main()'s frame and the effects checks' together come to over 32 MB.
+# build doesn't overlap: room for them beyond Windows' default megabyte. The quality test's functions hold dozens of
+# engines and param sets (a quarter of a megabyte each), which even an optimized MSVC build doesn't overlap; its
+# engines' synths and its effects checks' effects (about a megabyte each) go on the heap.
 if (MSVC)
     target_link_options(fmvibe-quality PRIVATE /STACK:67108864)
-    target_link_options(fmvibe-uishot PRIVATE /STACK:8388608)
+    target_link_options(fmvibe-uishot PRIVATE /STACK:16777216) # 8 MB ran out once a param set grew past 300 KB
 endif()
 add_test(NAME ui COMMAND fmvibe-uishot ${CMAKE_CURRENT_BINARY_DIR}/ui-shots)
+include(cmake/manual.cmake)
+
+# A small MTS-ESP master for trying FMVibe's microtuning by hand (see tools/mtsmaster.cpp): ODDSound's master library,
+# which needs libMTS installed. Not a test: while it runs, it retunes every MTS-ESP client on the machine. shell32 and
+# ole32 load before the library looks for libMTS through them.
+add_executable(fmvibe-mtsmaster tools/mtsmaster.cpp third_party/mts-esp/libMTSMaster.cpp third_party/mts-esp/libMTSMaster.h)
+target_link_libraries(fmvibe-mtsmaster PRIVATE shell32 ole32)
+fmvibe_options(fmvibe-mtsmaster)
+set_source_files_properties(third_party/mts-esp/libMTSMaster.cpp PROPERTIES COMPILE_OPTIONS "/W0")
 
 # A small CLAP host for trying the editor by hand: loads the built plugin, opens its editor in a window and plays it
 # through the default output device, with notes from MIDI inputs. Not a test: it waits for the window to close.

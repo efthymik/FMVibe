@@ -12,7 +12,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
+#include <chrono>
 #include <memory>
+#include <new>
+#include <thread>
 #include <vector>
 
 namespace fmvibe {
@@ -25,6 +29,14 @@ const char *const kFeatures[] = {
     CLAP_PLUGIN_FEATURE_STEREO,
     nullptr,
 };
+
+#ifdef _WIN32
+constexpr const char *kWindowApi = CLAP_WINDOW_API_WIN32;
+inline HWND windowOf(const clap_window_t *window) { return static_cast<HWND>(window->win32); }
+#else
+constexpr const char *kWindowApi = CLAP_WINDOW_API_X11;
+inline gui::Editor::WindowId windowOf(const clap_window_t *window) { return static_cast<gui::Editor::WindowId>(window->x11); }
+#endif
 
 // Note, param-mod and note-expression events all address voices the same way.
 template <class Event>
@@ -77,6 +89,10 @@ protected:
         if (hostRemoteControls_)
             hostRemoteControls_->changed(host_);
     }
+    void hostNamesChanged() override {
+        if (hostParams_)
+            hostParams_->rescan(host_, CLAP_PARAM_RESCAN_INFO); // takes effect at once, active or not
+    }
     void hostMarkDirty() override {
         if (hostState_)
             hostState_->mark_dirty(host_);
@@ -93,6 +109,18 @@ protected:
     }
     void hostRequestRestart() override { host_->request_restart(host_); } // thread-safe
     void hostRequestCallback() override { host_->request_callback(host_); }
+    // The host's timer-support, where it has one.
+    bool hostTimer(bool on) override {
+        if (!hostTimerSupport_)
+            return false;
+        if (on && timerId_ == CLAP_INVALID_ID && !hostTimerSupport_->register_timer(host_, kTimerMs, &timerId_))
+            timerId_ = CLAP_INVALID_ID;
+        else if (!on && timerId_ != CLAP_INVALID_ID) {
+            hostTimerSupport_->unregister_timer(host_, timerId_);
+            timerId_ = CLAP_INVALID_ID;
+        }
+        return !on || timerId_ != CLAP_INVALID_ID;
+    }
     void hostRequestProcess() override { host_->request_process(host_); }
 
 public:
@@ -118,6 +146,9 @@ private:
     void mainThread();
     void sendEdits(const clap_output_events_t *out);
     void reportEndedNotes(const clap_output_events_t *out, uint32_t frames);
+    // The editor's clock, while it is shown: the host's timer, or the thread (see tickThread_).
+    void startTicking();
+    void stopTicking();
     void rebuildRemotePages() { // main thread; the values (about 150 KB) on the heap rather than its stack
         auto values = std::make_unique<ParamValues>();
         valuesInto(*values);
@@ -130,16 +161,26 @@ private:
     static const clap_plugin_state_t kState;
     static const clap_plugin_remote_controls_t kRemoteControls;
     static const clap_plugin_voice_info_t kVoiceInfo;
+    static const clap_plugin_latency_t kLatency;
     static const clap_plugin_gui_t kGui;
+    static const clap_plugin_timer_support_t kTimerSupport;
 
     clap_plugin_t plugin_;
     const clap_host_t *host_;
+    const clap_host_latency_t *hostLatency_ = nullptr;
     const clap_host_params_t *hostParams_ = nullptr;
     const clap_host_state_t *hostState_ = nullptr;
     const clap_host_voice_info_t *hostVoiceInfo_ = nullptr;
     const clap_host_remote_controls_t *hostRemoteControls_ = nullptr;
     const clap_host_gui_t *hostGui_ = nullptr;
+    const clap_host_timer_support_t *hostTimerSupport_ = nullptr;
     const HostTempo *hostTempo_ = nullptr;
+    clap_id timerId_ = CLAP_INVALID_ID; // main thread: the timer hostTimer() registered
+    // The editor's clock: the host's timer where it offers one, else a thread asking for its callback, as a host
+    // without timer support would leave the editor's animations standing.
+    clap_id editorTimerId_ = CLAP_INVALID_ID;
+    std::thread tickThread_;
+    std::atomic<bool> tickRunning_{false};
     // Main thread: the remote pages, as the sections were when the host was last told (see sectionsChanged()).
     std::vector<clap_remote_controls_page_t> remotePages_;
     // Presets set every param at once, about three events each.
@@ -166,16 +207,24 @@ Plugin::Plugin(const clap_host_t *host) : host_(host) {
         [](const clap_plugin_t *p) { return self(p).init(); },
         [](const clap_plugin_t *p) {
             // The editor goes first, while this is still a Plugin: closing it may end a gesture (hostEndEdit()).
+            self(p).stopTicking();
             self(p).closeEditor();
+            self(p).hostTimer(false);
             delete &self(p);
         },
         [](const clap_plugin_t *p, double sampleRate, uint32_t, uint32_t) {
-            self(p).activate(sampleRate);
+            Plugin &plugin = self(p);
+            const int before = plugin.latency();
+            if (!plugin.activate(sampleRate))
+                return false;
+            // The latency may only change here: the host reads it again once told.
+            if (plugin.hostLatency_ && plugin.latency() != before)
+                plugin.hostLatency_->changed(plugin.host_);
             return true;
         },
         [](const clap_plugin_t *p) { self(p).deactivate(); },
         [](const clap_plugin_t *) { return true; },              // start_processing
-        [](const clap_plugin_t *p) { self(p).deactivate(); },    // stop_processing: the editor's telemetry stops
+        [](const clap_plugin_t *p) { self(p).stopProcessing(); }, // stop_processing: the editor's telemetry stops
         [](const clap_plugin_t *p) { self(p).resetVoices(); },
         [](const clap_plugin_t *p, const clap_process_t *process) { return self(p).process(process); },
         [](const clap_plugin_t *, const char *id) { return extension(id); },
@@ -188,9 +237,17 @@ bool Plugin::init() {
     hostState_ = static_cast<const clap_host_state_t *>(host_->get_extension(host_, CLAP_EXT_STATE));
     hostVoiceInfo_ = static_cast<const clap_host_voice_info_t *>(host_->get_extension(host_, CLAP_EXT_VOICE_INFO));
     hostGui_ = static_cast<const clap_host_gui_t *>(host_->get_extension(host_, CLAP_EXT_GUI));
+    hostLatency_ = static_cast<const clap_host_latency_t *>(host_->get_extension(host_, CLAP_EXT_LATENCY));
+    if (hostLatency_ && !hostLatency_->changed)
+        hostLatency_ = nullptr;
     hostTempo_ = static_cast<const HostTempo *>(host_->get_extension(host_, kExtHostTempo));
     if (hostTempo_ && (!hostTempo_->get || !hostTempo_->set))
         hostTempo_ = nullptr;
+    startAtHostTempo();
+    hostTimerSupport_ =
+        static_cast<const clap_host_timer_support_t *>(host_->get_extension(host_, CLAP_EXT_TIMER_SUPPORT));
+    if (hostTimerSupport_ && (!hostTimerSupport_->register_timer || !hostTimerSupport_->unregister_timer))
+        hostTimerSupport_ = nullptr;
     hostRemoteControls_ =
         static_cast<const clap_host_remote_controls_t *>(host_->get_extension(host_, CLAP_EXT_REMOTE_CONTROLS));
     if (!hostRemoteControls_)
@@ -212,8 +269,12 @@ const void *Plugin::extension(const char *id) {
         return &kRemoteControls;
     if (std::strcmp(id, CLAP_EXT_VOICE_INFO) == 0)
         return &kVoiceInfo;
+    if (std::strcmp(id, CLAP_EXT_LATENCY) == 0)
+        return &kLatency;
     if (std::strcmp(id, CLAP_EXT_GUI) == 0)
         return &kGui;
+    if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0)
+        return &kTimerSupport;
     return nullptr;
 }
 
@@ -221,6 +282,12 @@ clap_process_status Plugin::process(const clap_process_t *process) {
     if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 2 ||
         !process->audio_outputs[0].data32)
         return CLAP_PROCESS_ERROR;
+    if (outOfMemory()) { // a host running it though its activate failed
+        std::fill_n(process->audio_outputs[0].data32[0], process->frames_count, 0.0f);
+        std::fill_n(process->audio_outputs[0].data32[1], process->frames_count, 0.0f);
+        process->audio_outputs[0].constant_mask = 3;
+        return CLAP_PROCESS_SLEEP;
+    }
 
     sendEdits(process->out_events);
     if (process->transport)
@@ -256,17 +323,20 @@ clap_process_status Plugin::process(const clap_process_t *process) {
     reportEndedNotes(process->out_events, frames);
     endBlock();
     // Asleep, the host stops calling until its next event: also not while the editor shows an LFO running on its own.
-    return synth().activeVoiceCount() > 0 || synth().effectsRinging() || editorWantsProcessing() ? CLAP_PROCESS_CONTINUE
+    // Nor while the sequencer may start notes of its own, from the host's transport or a key held.
+    return synth().activeVoiceCount() > 0 || synth().effectsRinging() || synth().sequencerAwake() ||
+                   editorWantsProcessing()
+               ? CLAP_PROCESS_CONTINUE
                                                                                                 : CLAP_PROCESS_SLEEP;
 }
 
 void Plugin::applyTransport(const clap_event_transport_t &transport) {
     if (transport.flags & CLAP_TRANSPORT_HAS_TEMPO)
         synth().setTempo(transport.tempo);
-    // Where it plays, for anchored LFOs: a timeline the host doesn't give is worked out from the other at the tempo.
+    // Where it plays, for anchored LFOs: a timeline the host doesn't give is worked out from the other at its tempo.
     const bool beats = (transport.flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE) != 0;
     const bool seconds = (transport.flags & CLAP_TRANSPORT_HAS_SECONDS_TIMELINE) != 0;
-    const double tempo = synth().tempo();
+    const double tempo = synth().hostTempo();
     const double inBeats = static_cast<double>(transport.song_pos_beats) / CLAP_BEATTIME_FACTOR;
     const double inSeconds = static_cast<double>(transport.song_pos_seconds) / CLAP_SECTIME_FACTOR;
     synth().setTransport((transport.flags & CLAP_TRANSPORT_IS_PLAYING) != 0 && (beats || seconds),
@@ -304,6 +374,11 @@ void Plugin::handleEvent(const clap_event_header_t *ev) {
     case CLAP_EVENT_PARAM_MOD: {
         const auto &mod = *reinterpret_cast<const clap_event_param_mod_t *>(ev);
         synth.paramMod(indexOfId(mod.param_id), noteRef(mod), mod.amount);
+        break;
+    }
+    case CLAP_EVENT_MIDI_SYSEX: { // MTS SysEx retunes the synth (see PluginCore::playSysEx())
+        const auto &sysex = *reinterpret_cast<const clap_event_midi_sysex_t *>(ev);
+        playSysEx(sysex.buffer, sysex.size);
         break;
     }
     case CLAP_EVENT_MIDI: {
@@ -380,6 +455,10 @@ void Plugin::queueEdit(int index, const EditEvent &ev) {
 }
 
 void Plugin::mainThread() {
+#ifndef _WIN32
+    if (gui::Editor *window = editor())
+        window->pump(); // the display's events, the poll, a dialog's answer, painted
+#endif
     if (rescanValues_) {
         rescanValues_ = false;
         if (hostParams_)
@@ -473,7 +552,7 @@ const clap_plugin_note_ports_t Plugin::kNotePorts = {
 const clap_plugin_params_t Plugin::kParamsExt = {
     // Only the params hosts are given (see hostParamCount()): the others are the editor's alone.
     [](const clap_plugin_t *) { return static_cast<uint32_t>(hostParamCount()); },
-    [](const clap_plugin_t *, uint32_t hostIndex, clap_param_info_t *info) {
+    [](const clap_plugin_t *p, uint32_t hostIndex, clap_param_info_t *info) {
         const int index = hostIndex < static_cast<uint32_t>(hostParamCount()) ? hostParamIndex(static_cast<int>(hostIndex))
                                                                              : -1;
         if (index < 0)
@@ -482,7 +561,7 @@ const clap_plugin_params_t Plugin::kParamsExt = {
         *info = {};
         info->id = def.id;
         info->flags = def.flags;
-        std::snprintf(info->name, sizeof(info->name), "%s", def.name.c_str());
+        std::snprintf(info->name, sizeof(info->name), "%s", self(p).hostName(index).c_str());
         std::snprintf(info->module, sizeof(info->module), "%s", def.module.c_str());
         info->min_value = def.min;
         info->max_value = def.max;
@@ -518,12 +597,22 @@ const clap_plugin_params_t Plugin::kParamsExt = {
 };
 
 const clap_plugin_state_t Plugin::kState = {
-    [](const clap_plugin_t *p, const clap_ostream_t *stream) { return self(p).saveState(stream); },
+    [](const clap_plugin_t *p, const clap_ostream_t *stream) {
+        try {
+            return self(p).saveState(stream);
+        } catch (const std::bad_alloc &) { // an exception must not reach the host, which would end with it
+            return false;
+        }
+    },
     [](const clap_plugin_t *p, const clap_istream_t *stream) {
-        const bool loaded = self(p).loadState(stream);
-        if (loaded)
-            self(p).clearHistory();
-        return loaded;
+        try {
+            const bool loaded = self(p).loadState(stream);
+            if (loaded)
+                self(p).clearHistory();
+            return loaded;
+        } catch (const std::bad_alloc &) {
+            return false;
+        }
     },
 };
 
@@ -548,21 +637,53 @@ const clap_plugin_voice_info_t Plugin::kVoiceInfo = {
     },
 };
 
-// Embedded Win32 editor only; no floating windows.
+// How late the output is (see PluginCore::latency()): it changes only in activate, which the plugin asks the host for
+// when an edit moves it.
+const clap_plugin_latency_t Plugin::kLatency = {
+    [](const clap_plugin_t *p) { return static_cast<uint32_t>(self(p).latency()); },
+};
+
+const clap_plugin_timer_support_t Plugin::kTimerSupport = {
+    [](const clap_plugin_t *p, clap_id id) {
+        if (id == self(p).timerId_)
+            self(p).onTimer();
+#ifndef _WIN32
+        else if (id == self(p).editorTimerId_) {
+            if (gui::Editor *editor = self(p).editor())
+                editor->pump();
+        }
+#endif
+    },
+};
+
+// The editor embedded in the host's window (Win32 on Windows, X11 on Linux); no floating windows.
 const clap_plugin_gui_t Plugin::kGui = {
     [](const clap_plugin_t *, const char *api, bool isFloating) {
-        return !isFloating && std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0;
+        return !isFloating && std::strcmp(api, kWindowApi) == 0;
     },
     [](const clap_plugin_t *, const char **api, bool *isFloating) {
-        *api = CLAP_WINDOW_API_WIN32;
+        *api = kWindowApi;
         *isFloating = false;
         return true;
     },
     [](const clap_plugin_t *p, const char *api, bool isFloating) {
-        return !isFloating && std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0 && self(p).openEditor();
+        return !isFloating && std::strcmp(api, kWindowApi) == 0 && self(p).openEditor();
     },
-    [](const clap_plugin_t *p) { self(p).closeEditor(); },
-    [](const clap_plugin_t *, double) { return false; }, // set_scale: the editor asks Windows for the DPI
+    [](const clap_plugin_t *p) {
+        self(p).stopTicking();
+        self(p).closeEditor();
+    },
+    [](const clap_plugin_t *p, double scale) {
+#ifndef _WIN32
+        if (gui::Editor *editor = self(p).editor())
+            editor->setScale(scale);
+        return true;
+#else
+        (void)p;
+        (void)scale;
+        return false; // the editor asks Windows for the DPI
+#endif
+    },
     [](const clap_plugin_t *p, uint32_t *width, uint32_t *height) {
         if (!self(p).editor())
             return false;
@@ -581,7 +702,7 @@ const clap_plugin_gui_t Plugin::kGui = {
     [](const clap_plugin_t *p, uint32_t *width, uint32_t *height) {
         if (self(p).editor())
             self(p).editor()->fit(*width, *height);
-        else
+        else // no size to go from: the width's
             gui::Editor::constrain(*width, *height, gui::View::heightFor(self(p).uiLayout()));
         return true;
     },
@@ -589,14 +710,54 @@ const clap_plugin_gui_t Plugin::kGui = {
         return self(p).editor() && self(p).editor()->setSize(width, height);
     },
     [](const clap_plugin_t *p, const clap_window_t *window) {
-        return self(p).editor() && std::strcmp(window->api, CLAP_WINDOW_API_WIN32) == 0 &&
-               self(p).editor()->attach(static_cast<HWND>(window->win32));
+        if (!self(p).editor() || std::strcmp(window->api, kWindowApi) != 0 ||
+            !self(p).editor()->attach(windowOf(window)))
+            return false;
+        self(p).startTicking(); // the host's timer, while the editor shows
+#ifndef _WIN32
+        if (gui::Editor *editor = self(p).editor())
+            editor->pump(); // the first frame now, not a frame later
+#endif
+        return true;
     },
     [](const clap_plugin_t *, const clap_window_t *) { return false; }, // set_transient: not floating
     [](const clap_plugin_t *, const char *) {},                         // suggest_title
     [](const clap_plugin_t *p) { return self(p).editor() && self(p).editor()->show(true); },
     [](const clap_plugin_t *p) { return self(p).editor() && self(p).editor()->show(false); },
 };
+
+void Plugin::startTicking() {
+#ifndef _WIN32
+    if (editorTimerId_ != CLAP_INVALID_ID || tickThread_.joinable())
+        return;
+    if (hostTimerSupport_) {
+        if (hostTimerSupport_->register_timer(host_, 16, &editorTimerId_))
+            return;
+        editorTimerId_ = CLAP_INVALID_ID;
+    }
+    // No timer from the host: a thread asks for the main thread's callback, where the editor is pumped.
+    tickRunning_.store(true);
+    tickThread_ = std::thread([this] {
+        while (tickRunning_.load(std::memory_order_relaxed)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            if (tickRunning_.load(std::memory_order_relaxed))
+                host_->request_callback(host_);
+        }
+    });
+#endif
+}
+
+void Plugin::stopTicking() {
+#ifndef _WIN32
+    if (hostTimerSupport_ && editorTimerId_ != CLAP_INVALID_ID) {
+        hostTimerSupport_->unregister_timer(host_, editorTimerId_);
+        editorTimerId_ = CLAP_INVALID_ID;
+    }
+    tickRunning_.store(false);
+    if (tickThread_.joinable())
+        tickThread_.join();
+#endif
+}
 
 const clap_plugin_t *createPlugin(const clap_host_t *host) {
     return (new Plugin(host))->clapPlugin();

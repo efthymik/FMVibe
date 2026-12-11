@@ -30,6 +30,82 @@ inline double foldPhase(double x) {
     return m < 0.0 ? m + 4.0 : m;
 }
 
+// The Stack curve, an overdrive stage as Serum 2's Overdrive runs it (measured from its renders at half drive): a
+// clip at 1, straight up to kStackKnee under it and rounding off over twice that, the same both ways (odd harmonics
+// only), and silence passing as silence. What makes a stage sound as it does is around the curve (see StackStage): a
+// high-pass before its drive, and a compressor between the drive and the curve that holds what is loud a little over
+// the clip, coming in after the sound starts: a note's first milliseconds go into the curve harder (its punch).
+constexpr double kStackKnee = 0.1;
+
+inline double stackCurve(double x) {
+    const double a = std::abs(x);
+    if (a <= 1.0 - kStackKnee)
+        return x;
+    if (a >= 1.0 + kStackKnee)
+        return x > 0.0 ? 1.0 : -1.0;
+    const double t = a - (1.0 - kStackKnee);
+    const double y = a - t * t / (4.0 * kStackKnee);
+    return x > 0.0 ? y : -y; // not std::copysign, which MSVC calls rather than inlines
+}
+
+// Its antiderivative, 0 at 0.
+inline double stackIntegral(double x) {
+    const double a = std::abs(x);
+    if (a <= 1.0 - kStackKnee)
+        return 0.5 * a * a;
+    if (a >= 1.0 + kStackKnee)
+        return 0.5 * (1.0 + kStackKnee) * (1.0 + kStackKnee) - 2.0 / 3.0 * kStackKnee * kStackKnee +
+               (a - 1.0 - kStackKnee);
+    const double t = a - (1.0 - kStackKnee);
+    return 0.5 * a * a - t * t * t / (12.0 * kStackKnee);
+}
+
+// A Stack stage's high-pass before its drive: two poles at 38 Hz (Q 0.81) and one at 21.5 Hz, which shift a stage's
+// lows ahead (41 degrees at 100 Hz) more than they cut them, and ring a little. What they still hold as a note ends,
+// the stages after them drive on: a stack rings on past the note, the longer the higher it is stacked.
+constexpr double kStackHighPassHz = 38.0;
+constexpr double kStackHighPassQ = 0.81;
+constexpr double kStackLowHighPassHz = 21.5;
+// The compressor after a stage's drive: on the driven sound's peaks (attack and release in seconds, one pole each),
+// above kStackThreshold (a little over the clip) turning it down kStackRatio to 1. It works out its gain every
+// kStackGainEvery samples and glides to it, a straight line over the next as many.
+constexpr double kStackThreshold = 1.32;
+constexpr double kStackRatio = 9.0;
+constexpr double kStackAttack = 0.0068;
+constexpr double kStackRelease = 0.3;
+constexpr int kStackGainEvery = 16;
+// What a stage's filters and compressor run by at a rate (see stackFilters()), which what runs a Stack curve keeps
+// for the curve to point at (see ClipCurve::stack()).
+struct StackFilters {
+    double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0; // the two poles, through the bilinear transform
+    double low = 0.0;                                        // the one pole's
+    double attack = 0.0, release = 0.0;                      // the compressor's
+};
+inline StackFilters stackFilters(double rate) {
+    StackFilters f;
+    const double w = std::tan(std::numbers::pi * kStackHighPassHz / rate);
+    const double n = 1.0 / (1.0 + w / kStackHighPassQ + w * w);
+    f.b0 = n;
+    f.b1 = -2.0 * n;
+    f.b2 = n;
+    f.a1 = 2.0 * (w * w - 1.0) * n;
+    f.a2 = (1.0 - w / kStackHighPassQ + w * w) * n;
+    f.low = std::exp(-2.0 * std::numbers::pi * kStackLowHighPassHz / rate);
+    f.attack = std::exp(-1.0 / (kStackAttack * rate));
+    f.release = std::exp(-1.0 / (kStackRelease * rate));
+    return f;
+}
+// The anti-aliasing averages each stage's curve over the last sample step, which for what the curve leaves straight is
+// the mean of two samples: a top falling away toward the rate's half, which a stack multiplies. Each stage lifts its
+// top back by this much of the step it took, y + e (y - y'): at 96 kHz (where the shaper effect runs them from a
+// 48 kHz host, see fx::Shaper::run(), and the voices at their default oversampling) eight stages stay within half
+// a dB up to 15 kHz, 3 dB down at 20 kHz, and sixteen within a dB to 15 kHz; one stage within 0.4 dB to 20 kHz.
+constexpr double kStackLift = 0.25;
+// What a stage's high-pass puts out comes this much closer to 0 before the stage drives it: far below hearing, but a
+// stack of eight at full drive would otherwise bring up what is all but silence (a reverb's tail far down, rounding)
+// by nearly 300 dB, and its ringing would never end.
+constexpr double kStackFloor = 1e-9;
+
 } // namespace clip
 
 // A drawn curve's table: kClipTableSteps + 1 values across -1..1, then their running integral. Doubles: the
@@ -90,6 +166,8 @@ inline double clipShape(ClipMode mode, double x) {
         return std::sin(0.5 * std::numbers::pi * x);
     case ClipMode::Fold:
         return 1.0 - std::abs(clip::foldPhase(x) - 2.0);
+    case ClipMode::Stack: // one stage of it, without its filters and compressor (see StackStage)
+        return clip::stackCurve(x);
     case ClipMode::Custom: // needs the drawn points; see clipCurveValue()
     case ClipMode::Count:
         break;
@@ -99,7 +177,8 @@ inline double clipShape(ClipMode mode, double x) {
 
 // Curves that aren't symmetric shift the signal's average, which a DC blocker after them takes out. A drawn curve
 // gets one even when it is made symmetric: one that jumps at the middle shifts the average of a sound that spends
-// longer above 0 than below.
+// longer above 0 than below. Stack, the same both ways, has none (the high-pass each of its stages starts with takes
+// out what comes into it off the middle).
 constexpr bool clipNeedsBlocker(ClipMode mode) {
     return mode == ClipMode::Asymmetric || mode == ClipMode::Custom;
 }
@@ -121,6 +200,20 @@ struct ClipCurve {
     // hand drags, which the DC blocker lets through.
     double restFrom = 0.0;
     double restTo = 0.0;
+    // The Stack curve's stages, run one after another (see StackStage), and what their filters and compressors run
+    // by at the rate they run at (kept by what runs the curve: this is copied every sample); 0 stages for every other
+    // curve, which runs once, as it is.
+    int stages = 0;
+    const clip::StackFilters *filters = nullptr;
+
+    // A Stack curve run `count` times in a row, its stages' filters at the rate it runs at (see ShaperSettings::stack);
+    // other curves are left as they are.
+    void stack(int count, const clip::StackFilters &at) {
+        if (mode != ClipMode::Stack)
+            return;
+        stages = std::clamp(count, 1, kMaxShaperStack);
+        filters = &at;
+    }
 
     double rest() const { return from ? restFrom + (restTo - restFrom) * fade : restTo; }
 
@@ -170,6 +263,8 @@ private:
             const double m = clip::foldPhase(x);
             return m <= 2.0 ? 0.5 * m * m - m : -0.5 * m * m + 3.0 * m - 4.0;
         }
+        case ClipMode::Stack:
+            return clip::stackIntegral(x);
         case ClipMode::Custom: {
             const double to = clipTableIntegral(table, x);
             return from ? clipTableIntegral(from, x) + (to - clipTableIntegral(from, x)) * fade : to;
@@ -183,27 +278,35 @@ private:
 
 inline ClipMode clipMode(double value) {
     return static_cast<ClipMode>(
-        std::clamp(static_cast<int>(std::lround(value)), 0, static_cast<int>(ClipMode::Count) - 1));
+        std::clamp(static_cast<int>(roundFast(value)), 0, static_cast<int>(ClipMode::Count) - 1));
 }
 
 // What follows runs a shaper, the effect's and the voices' alike (see shaperParams()).
 
 // What a shaper's params ask of it: its curve, and its drive, output (linked to the drive or not, see
-// clipOutputDb()) and mix as gains.
+// clipOutputDb()) and mix as gains; and how many times the Stack curve runs in a row (1 for every other curve),
+// each stage driven by the drive (see StackStage).
 struct ShaperSettings {
     ClipMode mode;
     double drive;
     double output;
     double mix;
     bool symmetric;
+    int stack = 1;
 };
+// A Stack param's value as a count of stages.
+inline int shaperStack(double value) {
+    return value == value ? std::clamp(static_cast<int>(roundFast(value)), 1, kMaxShaperStack) : 1;
+}
+
 template <class Get>
 ShaperSettings shaperSettings(const Get &get, const ShaperParams &p) {
     const double driveDb = get(p.drive);
     const ClipMode mode = clipMode(get(p.mode));
     return {mode, std::pow(10.0, driveDb / 20.0),
             std::pow(10.0, clipOutputDb(get(p.output), driveDb, get(p.link) >= 0.5) / 20.0), get(p.mix),
-            mode == ClipMode::Custom && get(p.symmetric) >= 0.5}; // the switch shows for a drawn curve only
+            mode == ClipMode::Custom && get(p.symmetric) >= 0.5, // the switch shows for a drawn curve only
+            mode == ClipMode::Stack ? shaperStack(get(p.stack)) : 1}; // and the Stack knob for Stack
 }
 
 // A shaper's curve for drawing (no drive, no anti-aliasing), a drawn one read straight from its points (`curveBase`,
@@ -301,6 +404,58 @@ inline double clipBlockerPole(double rate) {
     return 1.0 - 2.0 * std::numbers::pi * 5.0 / rate;
 }
 
+// One stage of the Stack curve as it runs: its high-pass, its drive, its compressor, then the curve (anti-aliased as
+// ClipState::run() runs the others, its top lifted back, see kStackLift). A stack runs them one after another, each
+// driven alike and fed straight from the one before; the shaper's own output level and its mix come once, after the
+// last. The compressor follows the driven sound's peaks and turns it down kStackRatio to 1 above kStackThreshold, so
+// whatever the drive and the stages before, what is loud reaches the curve a little over the clip, and each stage
+// added squares it off a little more; but only once it has caught up, a few milliseconds into the sound, which the
+// stage drives harder until then.
+struct StackStage {
+    double s1 = 0.0, s2 = 0.0;         // the two poles' state (transposed direct form II)
+    double lowIn = 0.0, lowOut = 0.0;  // the one pole's
+    double level = 0.0;                // the compressor's: the driven sound's peaks, followed
+    double gain = 1.0, gainStep = 0.0; // its gain, gliding to the one it last worked out
+    int untilGain = 0;                 // samples until it works its gain out again
+    double last = 0.0;                 // its last input to the curve
+    double lastIntegral = 0.0;         // and the curve's integral there
+    double lastOut = 0.0;              // the curve's, before the lift
+
+    double run(double x, double drive, const ClipCurve &curve) {
+        const clip::StackFilters &f = *curve.filters;
+        const double two = f.b0 * x + s1;
+        s1 = f.b1 * x - f.a1 * two + s2;
+        s2 = f.b2 * x - f.a2 * two;
+        const double high = f.low * (lowOut + two - lowIn);
+        lowIn = two;
+        lowOut = high;
+        const double floored = high > clip::kStackFloor    ? high - clip::kStackFloor
+                               : high < -clip::kStackFloor ? high + clip::kStackFloor
+                                                               : 0.0;
+        const double loud = floored * drive;
+        const double peak = loud < 0.0 ? -loud : loud;
+        level = peak + (level - peak) * (peak > level ? f.attack : f.release);
+        if (--untilGain <= 0) {
+            const double to = level > clip::kStackThreshold
+                                  ? std::pow(clip::kStackThreshold / level, 1.0 - 1.0 / clip::kStackRatio)
+                                  : 1.0;
+            gainStep = (to - gain) / clip::kStackGainEvery;
+            untilGain = clip::kStackGainEvery;
+        }
+        gain += gainStep;
+        const double driven = loud * gain;
+        const double dx = driven - last;
+        const double integral = clip::stackIntegral(driven);
+        const double y = dx > -1e-6 && dx < 1e-6 ? clip::stackCurve(0.5 * (driven + last))
+                                                 : (integral - lastIntegral) / dx;
+        last = driven;
+        lastIntegral = integral;
+        const double lifted = y + clip::kStackLift * (y - lastOut);
+        lastOut = y;
+        return lifted;
+    }
+};
+
 // One side of a shaper as it runs: its last driven input, for the anti-aliasing, and its DC blocker, which keeps
 // running whether its curve needs it or not, so it is settled when one that does is picked.
 struct ClipState {
@@ -316,12 +471,19 @@ struct ClipState {
     // curve's level there (see ClipCurve::rest()).
     double signIn = 0.0;
     double signOut = 0.0;
+    // The Stack curve's stages (see ClipCurve::stages), and how many of them ran in the step before: one the
+    // stack takes on starts from silence, its compressor open.
+    std::array<StackStage, kMaxShaperStack> stages{};
+    int stagesRan = 0;
 
     // `x` driven through the curve (blocked if `block`), then at `output`, and `mix` of that against x. The curve is
     // averaged over the last sample step (first-order antiderivative anti-aliasing), which keeps the harmonics that
-    // hard and steep curves add from aliasing as badly.
+    // hard and steep curves add from aliasing as badly. Stack runs its stages.
     double run(const ClipCurve &curve, double x, double drive, double output, double mix, bool block, double pole) {
         const double driven = x * drive;
+        if (curve.stages > 0)
+            return runStages(curve, x, driven, drive, output, mix, pole);
+        stagesRan = 0;
         const double dx = driven - last;
         double y;
         double sign; // of the input, averaged over the step as y is: what the jump of a symmetric curve scales
@@ -355,6 +517,31 @@ struct ClipState {
         dcOut = blocked;
         if (block)
             y = blocked;
+        return x + (y * output - x) * mix;
+    }
+
+private:
+    // The Stack curve's stages one after another. The anti-aliasing and the DC blocker the other curves run with
+    // follow along (the stack itself needs no blocker), so a curve picked after it starts from where the sound is. Kept
+    // out of run(), which the voices' loop inlines, so that loop doesn't grow by one it seldom runs.
+#ifdef _MSC_VER
+    __declspec(noinline)
+#else
+    __attribute__((noinline))
+#endif
+    double runStages(const ClipCurve &curve, double x, double driven, double drive, double output, double mix,
+                     double pole) {
+        for (int k = stagesRan; k < curve.stages; ++k)
+            stages[k] = {};
+        stagesRan = curve.stages;
+        double y = x;
+        for (int k = 0; k < curve.stages; ++k)
+            y = stages[k].run(y, drive, curve);
+        last = driven;
+        integralKnown = false;
+        const double blocked = y - dcIn + pole * dcOut;
+        dcIn = y;
+        dcOut = blocked;
         return x + (y * output - x) * mix;
     }
 };

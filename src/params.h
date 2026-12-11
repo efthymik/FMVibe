@@ -15,9 +15,25 @@
 
 namespace fmvibe {
 
+// std::lround, giving the same for every input, without the C runtime, which the plugins' MSVC build calls out of
+// line: the voices round their stepped params (a source's type, an operator's wave, warp and copies) every block, and
+// the 32 source places alone took that call 32 times a voice and a block. Halves away from 0; past the reach of a
+// 32-bit long (and NaN), std::lround's own answer.
+// (std::floor is a call there too, but one the voices' wavetable reads are quicker with: a floor made by hand from a
+// cast and a compare, branching or not, made them a tenth to a fifth slower, as each operator's read waits on the one
+// before it within a sample.)
+inline long roundFast(double x) {
+    if (!(std::abs(x) < 2147483647.0))
+        return std::lround(x);
+    const long t = static_cast<long>(x); // toward 0
+    const double rest = x - static_cast<double>(t); // exact
+    return rest >= 0.5 ? t + 1 : rest <= -0.5 ? t - 1 : t;
+}
+
 constexpr int kOps = 6;     // operators A..F
 constexpr int kMacros = 8;  // macro knobs, under the keyboard
-constexpr int kMaxSources = 16; // places for LFOs and mod envelopes; see SourceType
+constexpr int kMaxSources = 32; // places for LFOs and mod envelopes; see SourceType
+constexpr int kFirstSources = 16; // the places there were at first; see idOfIndex() and storedSource()
 constexpr int kSlots = 16;  // target slots per source
 constexpr int kFirstSlots = 4; // the slots sources had at first; see idOfIndex()
 constexpr int kFilters = 2;
@@ -105,8 +121,66 @@ enum class OpParam {
                                     // at Phase each cycle of the note's pitch; see OpSync)
     Warp,                           // one of OpWarp, by number: how its wave's cycle is read (see warpPhase())
     WarpAmount,                     // -1..1, 0 (every warp's plain wave) to begin with
+    UnisonCurve,                    // one of UniCurve, by number: how the copies spread in pitch (see unison.h)
+    UnisonPan,                      // one of UniPan, by number: where the copies sit across the stereo field
+    UnisonBlend,                    // 0..1: how far the outer copies are turned down under the middle ones
+    // Its drawn envelope (see drawnenvelope.h), which plays in place of its AHDSR while EnvMode is on (Curve): its
+    // shape's points at opEnvShapeIndex(), a curve from 0 to 1 along its time (no wrap, its first point at the
+    // start and its last at the end), y -1..1 for a level of 0..1. EnvSustain (on to begin with) loops the loop
+    // region, EnvLoopStart to EnvLoopEnd (the whole shape to begin with), while the key is down; off (One-Shot) it
+    // plays the shape once and holds where it ends. Let go, it plays on to its end from the level it is at, and fades
+    // out there. EnvLength is the whole shape's time, a Time, or synced (EnvSync), EnvDivision's note value. EnvSlew
+    // lags what it puts out behind its shape (Off at 0), smoothing its jumps and its loop's wrap. Hidden from hosts, as
+    // the drawn shapes are; EnvLength and EnvSlew take modulation.
+    EnvMode,
+    EnvSustain,
+    EnvLoopStart,
+    EnvLoopEnd,
+    EnvLength,
+    EnvSync,
+    EnvDivision,
+    EnvSlew,
+    // Keyboard level scaling (see keyScaleDb()): its level, in dB, falls or rises with the note's distance from the
+    // breakpoint, each side by its depth and curve, on all it puts out (so on a modulator, its index). Off (no depth)
+    // to begin with.
+    KeyBreak,      // the breakpoint, a MIDI note (NotePitch); C4 to begin with
+    KeyLeftDepth,  // dB the level moves an octave below the breakpoint, -kMaxKeyDepthDb..kMaxKeyDepthDb; 0 is none
+    KeyRightDepth, // likewise an octave above it
+    KeyLeftCurve,  // KeyCurve, by number: how it goes on past that octave
+    KeyRightCurve,
+    // Its Rate/Level envelope (see RateEnvelope), which plays in place of its AHDSR while EnvMode is Rates: four rates
+    // and four levels, 0-99 each, as a DX7's envelope has them, and its Rate Scaling, 0-7, speeding its rates up for
+    // higher keys. The editor's alone, as the drawn envelope's fields are; they take modulation. Past the 50 ids the
+    // operators had, from 83000 + 20·op (see kSplitSections).
+    EnvRate1,
+    EnvRate2,
+    EnvRate3,
+    EnvRate4,
+    EnvLevel1,
+    EnvLevel2,
+    EnvLevel3,
+    EnvLevel4,
+    EnvRateScale,
+    // The DX7's output level, which its envelope's levels are on (see RateEnvelope and dx7.cpp): 0-127 on the chip's
+    // scaled level (0-99 shown, its output level), 127 full. It sets the operator's gain and its envelope's timing,
+    // and velocity moves it through the velocity source's slots. Amp Mod is how far the LFO turns the operator down at
+    // its trough, in dB, which a slot moves. A patch made here has both at their defaults: full level, no amp mod.
+    EnvOut,
+    RetiredEnvVel, // was the DX7's velocity sensitivity, which the velocity source's curve took over; kept so the ids
+                   // after it stay. Hidden and doing nothing.
+    EnvAtten,
     Count
 };
+// What an operator's envelope is (OpParam::EnvMode): its AHDSR, a drawn curve (DrawnEnvelope) or a Rate/Level envelope
+// (RateEnvelope). Stored in projects by number: only append (0 and 1 were its Toggle's off and on).
+enum class OpEnvMode { Adsr, Curve, Rates, Count };
+inline OpEnvMode opEnvMode(double value) {
+    return static_cast<OpEnvMode>(std::clamp(roundFast(value), 0L, static_cast<long>(OpEnvMode::Count) - 1L));
+}
+// How keyboard scaling goes on past the first octave from the breakpoint: Linear adds the depth again every octave (a
+// straight line in dB); Exp doubles all it has moved every octave, as the classic FM synths' exponential curves do
+// (see keyScaleDb()). Each side's sign is its depth's. Stored in projects by number: only append.
+enum class KeyCurve { Linear, Exp, Count };
 // Slope: 6, 12, 18 or 24 dB per octave, for the types that have one (see hasSlope() and filterSlope()).
 // Shapers: how much of the filter goes into each shaper (see filterShaperIndex()). Mix, added later, blends what goes
 // in (before Drive) with what the filter makes of it, as the filter effect's does: 1 (to begin with) all filter.
@@ -123,6 +197,9 @@ enum class FilterParam {
     Slope,
     Shapers,
     Mix = Shapers + kShapers,
+    Vowel,     // the Formant type's vowel, 0..1 from A through E, I and O to U (see formantVowel())
+    Morph,     // the Morph type's place, 0..1 from low-pass to high-pass (see morphWeights())
+    MorphMode, // one of MorphMode, by number: what the Morph type passes through on the way
     Count
 };
 // A shaper in each voice: the shaper effect's curves (see ClipMode), drive, output, mix and link,
@@ -131,7 +208,8 @@ enum class FilterParam {
 // filter), modulates operators like an
 // operator does (Mods, one per operator) and goes straight to the output by Out, like an operator (Output is
 // its level after the curve). Symmetric mirrors a Custom curve's upper half onto its lower one (see ClipCurve).
-// Shapers, one per shaper, feed the shapers, itself among them (see shaperShaperIndex()).
+// Shapers, one per shaper, feed the shapers, itself among them (see shaperShaperIndex()). Stack is how many times
+// the Stack curve runs in a row (1 to kMaxShaperStack, see ClipCurve::stages).
 // Stored in projects by number: only append.
 enum class ShaperParam {
     Enabled,
@@ -145,14 +223,15 @@ enum class ShaperParam {
     Out = Mods + kOps,
     Symmetric,
     Shapers,
-    Count = Shapers + kShapers
+    Stack = Shapers + kShapers,
+    Count
 };
 // Modulation sources: LFOs and mod envelopes. Like the effect slots, each of
 // the kMaxSources places holds a source of either type, or none, and has the
 // fields of both; only those of its type are used (and shown to hosts). Stored
 // in projects by number: only append.
-// Random and Midi came later. Random is a random LFO: it runs as an LFO does, with the LFO's Rate, Sync, Division,
-// Free, One-Shot and Anchor, and takes a new value each cycle (see RandomChaos and RandomSmooth below); at a Rate of
+// Random and Midi came later. Random is a random LFO: it runs as an LFO does, with the LFO's Rate, Sync, Division
+// and Free (never anchored nor one-shot: see lfoAnchored()), and takes a new value each cycle (see RandomChaos and RandomSmooth below); at a Rate of
 // 0 Hz (unsynced) it takes one as each note starts (see lfoHeld()) and holds it. It has no Shape, Phase or Unipolar,
 // but its Bipolar. Curve, added after them, is an LFO of a drawn shape: it runs as an LFO with the Custom shape does
 // (see lfoShape()), with every LFO field but Shape, its points the place's freeform shape (see ShapeParam). Midi follows what its MidiInput picks: a MIDI controller, CcNumber, the same for every voice; pressure,
@@ -225,11 +304,18 @@ enum class SourceParam {
     Bipolar,   // both's
     MidiInput, // Midi's (see MidiInput)
     Anchor,    // an LFO's (see lfoAnchored())
+    // A Curve's: its Sustain clock mode (see lfoSustain()), and the loop region along its curve, 0..1 (see lfoLoop()),
+    // the whole curve to begin with. Hidden and never modulated: the editor sets them.
+    CurveSustain,
+    LoopStart,
+    LoopEnd,
+    CurveSlew, // a Curve's: what it puts out lags behind its curve, Off at 0 (see Synth::curveSlew())
+    Global,    // an LFO's, a Random's and a Curve's: one clock all voices share, every note restarting it (see lfoGlobal())
     // A Follower's (see SourceType), which also uses Attack, Release and Bipolar.
     FollowInput,  // see FollowInput
     FollowGain,   // dB
     FollowRms,    // off: peak
-    FollowLowCut, // the high-pass in front of it: 0 is off, else on the cutoff curve (see followLowCutHz())
+    FollowLowCut, // the high-pass in front of it: 0 is off, else on the cutoff curve (see cutoffOrOffHz())
     Count
 };
 // A freeform LFO shape, one per source: PointCount points, then
@@ -250,8 +336,10 @@ constexpr int kNoteSource = kMaxSources + kMacros; // the note source (see NoteP
 constexpr int kWheelSource = kNoteSource + 1;      // the mod wheel (see WheelParam)
 constexpr int kVelocitySource = kWheelSource + 1;  // the velocity source (see VelocityParam)
 constexpr int kBendSource = kVelocitySource + 1;    // the pitch bend (see BendParam)
-// The places, the macros, the note source, the mod wheel, velocity and the pitch bend.
-constexpr int kAllSources = kBendSource + 1;
+constexpr int kOpSource = kBendSource + 1;          // operator A's output, then B's and on to F's (see OpSourceParam)
+// The places, the macros, the note source, the mod wheel, velocity, the pitch bend and the operators.
+constexpr int kAllSources = kOpSource + kOps;
+constexpr bool isOpSource(int source) { return source >= kOpSource && source < kAllSources; }
 constexpr bool isMacro(int source) { return source >= kMaxSources && source < kNoteSource; }
 constexpr bool isNote(int source) { return source == kNoteSource; }
 constexpr bool isWheel(int source) { return source == kWheelSource; }
@@ -262,8 +350,8 @@ constexpr bool hasKnob(int source) { return isMacro(source) || isWheel(source); 
 // The sources that run per voice from what the note brings, each with a curve of its own: the note source and
 // velocity.
 constexpr bool isNoteBorne(int source) { return isNote(source) || isVelocity(source); }
-// The macros, the note source, the mod wheel, velocity and the pitch bend, under the keyboard: no card, type, switch or
-// bypasses.
+// The macros, the note source, the mod wheel, velocity and the pitch bend, under the keyboard, and the operators: no
+// card, type or switch of their own.
 constexpr bool isStripSource(int source) { return source >= kMaxSources; }
 enum class ShapeParam { PointCount, Points, Count = Points + 3 * kMaxShapePoints };
 enum class PointField { X, Y, Curve };
@@ -303,9 +391,18 @@ constexpr int kVelocityParamCount = static_cast<int>(VelocityParam::Count);
 // Stored in projects by number: only append.
 enum class BendParam { Slots, Bipolar = Slots + 2 * kSlots, Count };
 constexpr int kBendParamCount = static_cast<int>(BendParam::Count);
+// An operator's output as a source: kSlots (target, amount) pairs, like the pitch bend's, and Bipolar like a macro's, on
+// to begin with, as an LFO's. Per voice, it puts out what the operator puts out (after its envelope, before its Out):
+// every sample on the params a voice plays by (see Synth::AudioKind), and elsewhere averaged over the last control
+// block, where an operator far above the control rate averages away rather than aliasing.
+// Bipolar, it swings its targets about the set value with the output; unipolar, from nothing up to the operator's
+// envelope level, so a silent operator moves nothing either way. They count as sources kOpSource + op, after the pitch
+// bend. Stored in projects by number: only append.
+enum class OpSourceParam { Slots, Bipolar = Slots + 2 * kSlots, Count };
+constexpr int kOpSourceParamCount = static_cast<int>(OpSourceParam::Count);
 // Each slot of every source also has an Aux and an Amount (see slotAuxIndex()): its depth is scaled by Amount (0..1,
-// all of it to begin with) and, while it has an aux, by what that other source puts out now, 0..1, taken as unipolar
-// (see auxValue()). Aux holds the aux's source number + 1 (0 = none): wiring like a target, set in the editor. Stored
+// all of it to begin with) and, while it has an aux, by what that other source puts out now, 0..1, taken as unipolar,
+// as far as its aux depth says (see auxScale() and slotAuxDepthIndex()). Aux holds the aux's source number + 1 (0 = none): wiring like a target, set in the editor. Stored
 // in projects by number: only append.
 enum class SlotAuxParam { Aux, Amount, Count };
 constexpr int kSlotAuxFields = static_cast<int>(SlotAuxParam::Count);
@@ -327,30 +424,200 @@ enum class OpSync { Off, Note, Count };
 // into a share of the cycle about its middle (a square's pulse width), squeezed into a pulse that then rests, in
 // steps, or played several times through and cut off (Sync). Stored by number: only append.
 enum class OpWarp { Off, Bend, Squeeze, Pulse, Steps, Sync, Count };
-// Stored in projects by number: only append.
-enum class FilterType { LowPass, HighPass, BandPass, Notch, Comb, Count };
+// How an operator's unison copies spread in pitch (see unison.h): evenly, bunched about the middle, as a supersaw's
+// uneven seven, or anywhere along the range, new for every note. Stored by number: only append.
+enum class UniCurve { Linear, Center, Supersaw, Random, Count };
+// Where its copies sit across the stereo field: from left to right as their pitch rises, copies next to each other in
+// pitch on opposite sides, or anywhere, new for every note. Stored by number: only append.
+enum class UniPan { Ramp, Alternate, Random, Count };
+
+// The sequencer (see sequencer.h): a piano roll of kSeqPatterns patterns, each of up to kSeqNotes notes over up to
+// kSeqBars bars of kSeqStepsPerBar steps, one of which plays. Its settings (SeqParam), each pattern's length and loop
+// (SeqPatternParam) and each pattern's notes (SeqNoteParam), a block of fields a note, an empty slot's Length 0.
+constexpr int kSeqPatterns = 4;
+constexpr int kSeqNotes = 128;
+constexpr int kSeqBars = 8;
+constexpr int kSeqStepsPerBar = 16;
+constexpr int kSeqMaxSteps = kSeqBars * kSeqStepsPerBar;
+enum class SeqParam { Enabled, Pattern, Play, Rate, Swing, Gate, Velocity, Humanize, Octave, Transpose, Order, Root, Scale, Count };
+// Length in bars; the loop in steps, LoopEnd's 0 the pattern's end.
+enum class SeqPatternParam { Length, LoopStart, LoopEnd, Count };
+// Start and Length in steps, Pitch a MIDI note, Velocity and Chance 0..1, Slide and Mute 0 or 1.
+enum class SeqNoteParam { Start, Length, Pitch, Velocity, Chance, Slide, Mute, Count };
+// Each pattern's curves, which the sequencer plays as it plays the pattern: the pitch bend (-1..1, a share of Bend
+// Range, on top of the bend wheel and the host's), the mod wheel (0..1, on top of the Mod Wheel param) and each macro's
+// knob (0..1, in place of the knob as set). Stored by number: only append.
+enum class SeqCurve { Bend, ModWheel, Macro1, Count = Macro1 + kMacros };
+constexpr SeqCurve seqMacroCurve(int macro) { return static_cast<SeqCurve>(static_cast<int>(SeqCurve::Macro1) + macro); }
+// The macro a curve moves, -1 for the bend's and the mod wheel's.
+constexpr int seqCurveMacro(SeqCurve curve) {
+    return curve >= SeqCurve::Macro1 ? static_cast<int>(curve) - static_cast<int>(SeqCurve::Macro1) : -1;
+}
+// A curve: PointCount points (0: none, and the curve does nothing), then kSeqCurvePoints (x, y, curve) triples (see
+// PointField), sorted by x: x in steps, y the value, curve the bend of the segment to the next point (see shapeBend()).
+// The last point's segment goes on round the pattern's end to the first point, as a drawn LFO shape's does.
+constexpr int kSeqCurvePoints = 64;
+enum class SeqCurveParam { PointCount, Points, Count = Points + 3 * kSeqCurvePoints };
+// Each note's bend (see Sequencer): PointCount points (0: none, and the note plays at its pitch), then
+// kSeqNoteBendPoints (x, y, curve) triples (see PointField), sorted by x: x in steps from the note's start, y in
+// semitones (±kSeqMaxNoteBend), curve the bend of the segment to the next point (see shapeBend()). Before its first
+// point the note plays at that point's value, after its last at the last's; past its end, at what it reached there.
+constexpr int kSeqNoteBendPoints = 8;
+constexpr double kSeqMaxNoteBend = 24.0;
+enum class SeqNoteBendParam { PointCount, Points, Count = Points + 3 * kSeqNoteBendPoints };
+// When it plays: with the host's transport, from a key held (transposed by it from C4, kSeqTransposeFrom) or from a
+// key until stopped.
+// Stored by number: only append.
+enum class SeqPlay { Host, Key, Latch, Count };
+// How long a step is, slowest first; the editor shows it as a speed, a multiple of a 1/16 step (see
+// kSeqStepsPerBeat). Stored by number: only append.
+enum class SeqRate { Quarter, EighthDotted, Eighth, SixteenthDotted, EighthTriplet, Sixteenth, SixteenthTriplet,
+                     ThirtySecond, Count };
+// Which way the steps run. Stored by number: only append.
+enum class SeqOrder { Forward, Reverse, PingPong, Random, Count };
+// The key that plays a pattern as written in Key and Latch: the keys transpose it from here, whatever the scale's Root.
+constexpr int kSeqTransposeFrom = 60; // C4
+// The scale the roll snaps notes to and shades rows outside of. Stored by number: only append.
+enum class SeqScale { Chromatic, Major, Minor, Dorian, Phrygian, Lydian, Mixolydian, HarmonicMinor, MelodicMinor,
+                      PentatonicMajor, PentatonicMinor, Blues, Count };
+constexpr int kSeqParamCount = static_cast<int>(SeqParam::Count);
+constexpr int kSeqPatternParamCount = static_cast<int>(SeqPatternParam::Count);
+constexpr int kSeqNoteParamCount = static_cast<int>(SeqNoteParam::Count);
+constexpr int kSeqCurves = static_cast<int>(SeqCurve::Count);
+constexpr int kSeqFirstCurves = static_cast<int>(SeqCurve::Macro1); // the curves the patterns had at first
+constexpr int kSeqCurveParamCount = static_cast<int>(SeqCurveParam::Count);
+constexpr int kSeqNoteBendParamCount = static_cast<int>(SeqNoteBendParam::Count);
+
+// A tuning of the patch's own, from the files the editor loads (see tuningfile.h): its scale, from a .scl, .ascl or .tun
+// (how many degrees, 0 for none: 12-TET; each degree's cents above the first, the period the last; and where it plays
+// with no keyboard mapping), then its keyboard mapping, from a .kbm (on or not, and the file's fields). Only ever read
+// as set and hidden from hosts, as the drawn shapes are. Stored by id: only append.
+constexpr int kMaxTuningDegrees = 128; // a scale's degrees, its period among them
+constexpr int kMaxMapKeys = 128;       // a keyboard mapping's entries
+enum class TuningParam {
+    Degrees,   // the scale's degrees, its period the last; 0: none, 12-TET
+    Middle,    // with no keyboard mapping: the key degree 0 plays on,
+    RefKey,    // the key that plays at RefHz,
+    RefHz,
+    MapOn,     // a keyboard mapping loaded
+    MapSize,   // its entries; 0: linear, a key playing as many degrees from degree 0 as it is from MapMiddle
+    MapFirst,  // the lowest and highest keys it plays (the rest unmapped)
+    MapLast,
+    MapMiddle, // the key its first entry plays on
+    MapRefKey, // the key that plays at MapRefHz
+    MapRefHz,
+    MapOctave, // how many degrees its entries move by each time round them (0: the scale's)
+    Degree,    // kMaxTuningDegrees: each degree's cents above degree 0, the period at Degrees - 1
+    Map = Degree + kMaxTuningDegrees, // kMaxMapKeys: the degree each entry plays, -1 for none (the key unmapped)
+    Count = Map + kMaxMapKeys,
+};
+constexpr int kTuningParamCount = static_cast<int>(TuningParam::Count);
+// Scala's reference with no keyboard mapping: middle C, at its 12-TET pitch, degree 0 on it.
+constexpr int kTuningMiddle = 60;
+constexpr double kTuningMiddleHz = 261.62556530059862; // 440 * 2^(-9/12)
+// What the fields hold at most: a reference's frequency, a degree's cents (a .tun's last key is some 127 semitones
+// over its first) and the degree a mapping's entry plays.
+constexpr double kMinTuningHz = 0.001, kMaxTuningHz = 1.0e6;
+constexpr double kMaxTuningCents = 1.0e6;
+constexpr double kMaxMapDegree = 1023.0;
+// Steps a beat (a quarter note) at each rate.
+constexpr double kSeqStepsPerBeat[] = {1.0, 4.0 / 3.0, 2.0, 8.0 / 3.0, 3.0, 4.0, 6.0, 8.0};
+static_assert(std::size(kSeqStepsPerBeat) == static_cast<size_t>(SeqRate::Count));
+// The pitch classes of each scale, a bit each from its root (bit 0 the root).
+constexpr uint16_t kSeqScaleMasks[] = {0xfff, 0xab5, 0x5ad, 0x6ad, 0x5ab, 0xad5, 0x6b5, 0x9ad, 0xaad, 0x295, 0x4a9, 0x4e9};
+static_assert(std::size(kSeqScaleMasks) == static_cast<size_t>(SeqScale::Count));
+inline bool seqInScale(int scale, int root, int pitch) {
+    const int s = std::clamp(scale, 0, static_cast<int>(SeqScale::Count) - 1);
+    return (kSeqScaleMasks[s] >> (((pitch - root) % 12 + 12) % 12) & 1u) != 0;
+}
+
+// A filter's type. The first four are the state-variable filter's responses; Comb a tuned delay; Ladder a four-pole
+// transistor ladder, a low-pass with its resonance in a loop around its four stages, which self-oscillates at the top
+// of its range; Diode a four-pole diode ladder, its stages loading each other; SallenKeyLow and SallenKeyHigh a
+// two-pole Sallen-Key low- and high-pass with a clipper in its resonance's loop, as in Korg's MS-20; Formant three
+// band-passes at a vowel's formants (FilterParam::Vowel); Morph the state-variable filter going from its low-pass to
+// its high-pass through its band-pass or its notch (FilterParam::Morph and MorphMode); LadderHigh the ladder's loop
+// around four one-pole high-pass stages, as in Moog's 904B; LadderBand its loop around low- and high-pass stages in
+// turn, a band-pass that rings at its center. The editor shows them as families of models (see gui/lists.h): the
+// low-passes, the high-passes and the band-passes each a list of models. Stored in projects by number: only append.
+enum class FilterType {
+    LowPass,
+    HighPass,
+    BandPass,
+    Notch,
+    Comb,
+    Ladder,
+    Diode,
+    SallenKeyLow,
+    SallenKeyHigh,
+    Formant,
+    Morph,
+    LadderHigh,
+    LadderBand,
+    Count
+};
+// What the Morph type passes through on its way from low-pass to high-pass: the band-pass or the notch. Stored in
+// projects by number: only append.
+enum class MorphMode { Band, Notch, Count };
+inline MorphMode morphMode(double value) {
+    return static_cast<MorphMode>(std::clamp(roundFast(value), 0L, static_cast<long>(MorphMode::Count) - 1L));
+}
 // How a route into an operator (from an operator, a filter or a shaper) acts on it; see routeModeIndex(). Phase adds
 // the source to where the operator reads its wave (phase modulation, what FM synths call FM); Linear FM adds it to the
 // operator's frequency, through zero once deep enough; Exp FM moves its pitch by octaves; Ring multiplies its output
-// by the source, all the way at 100 % and as classic AM at 50 %. Feedback is always Phase. Stored in projects by
-// number: only append.
+// by the source, all the way at 100 % and as classic AM at 50 %. Feedback is always Phase: its mode param is a
+// FeedbackMode instead. Stored in projects by number: only append.
 enum class RouteMode { Phase, LinearFm, ExpFm, Ring, Count };
-inline RouteMode routeMode(double value) {
-    return static_cast<RouteMode>(std::clamp(std::lround(value), 0L, static_cast<long>(RouteMode::Count) - 1L));
+// How an operator's feedback hears it (its route into itself, whose mode param holds this; see feedbackModeIndex()):
+// Smooth (as it always did) the average of its last two samples, at the voices' oversampled rate; DX7 the average of its
+// last two samples at the DX7's rate (kDx7Rate), held between them, so the loop runs as the DX7's runs whatever the
+// rate, high feedback breaking up as it does there. Stored in projects by number: only append.
+enum class FeedbackMode { Smooth, Dx7, Count };
+inline FeedbackMode feedbackMode(double value) {
+    return static_cast<FeedbackMode>(std::clamp(roundFast(value), 0L, static_cast<long>(FeedbackMode::Count) - 1L));
 }
-// The types that come in more than one slope.
-constexpr bool hasSlope(FilterType type) { return type <= FilterType::Notch; }
+constexpr double kDx7Rate = 49096.0; // the DX7's sample rate, Hz
+inline RouteMode routeMode(double value) {
+    return static_cast<RouteMode>(std::clamp(roundFast(value), 0L, static_cast<long>(RouteMode::Count) - 1L));
+}
 // A filter's slope (FilterParam::Slope, and the filter effect's): 6, 12, 18 or 24 dB per octave, stored by number,
-// 12 to begin with. Low- and high-passes come in all four; a band-pass or notch only in 12 and 24, so 6 and 18 play
-// as the slope above them. Stored in projects by number: only append.
+// 12 to begin with. Each type comes in the slopes kFilterTypeSlopes gives it, a bit each: low- and high-passes and the
+// ladder's low- and high-pass (their stages tapped) in all four, a band-pass, notch or morph (the ladder's band-pass
+// too) only in 12 and 24, the diode in 24, the Sallen-Key's in 12, and a comb or formant in none. A stored slope a
+// type doesn't come in plays as the next one up it does (see playedSlope()). Stored in projects by number: only append.
 constexpr int kFilterSlopes = 4;
 constexpr int kDefaultSlope = 1;
-inline int filterSlope(double value) { return static_cast<int>(std::clamp(std::lround(value), 0L, kFilterSlopes - 1L)); }
+constexpr unsigned kAllSlopes = 0b1111, kEvenSlopes = 0b1010, kSlope12 = 0b0010, kSlope24 = 0b1000;
+constexpr unsigned kFilterTypeSlopes[] = {kAllSlopes, kAllSlopes, kEvenSlopes, kEvenSlopes, 0, kAllSlopes,
+                                          kSlope24,   kSlope12,   kSlope12,    0,           kEvenSlopes,
+                                          kAllSlopes, kEvenSlopes};
+static_assert(std::size(kFilterTypeSlopes) == static_cast<size_t>(FilterType::Count), "a slope set for each type");
+inline int filterSlope(double value) { return static_cast<int>(std::clamp(roundFast(value), 0L, kFilterSlopes - 1L)); }
 constexpr int slopeDb(int slope) { return 6 * (slope + 1); }
-constexpr bool slopeFits(FilterType type, int slope) {
-    return type <= FilterType::HighPass || (hasSlope(type) && slope % 2 == 1);
+constexpr unsigned filterTypeSlopes(FilterType type) {
+    return type < FilterType::Count ? kFilterTypeSlopes[static_cast<int>(type)] : 0;
 }
-constexpr int playedSlope(FilterType type, int slope) { return type <= FilterType::HighPass ? slope : slope | 1; }
+// The types that come in more than one slope.
+constexpr bool hasSlope(FilterType type) { return filterTypeSlopes(type) != 0; }
+constexpr bool slopeFits(FilterType type, int slope) { return (filterTypeSlopes(type) >> slope & 1) != 0; }
+// The slope as it plays: the stored one if the type comes in it, else the next one up it does, else its steepest.
+constexpr int playedSlope(FilterType type, int slope) {
+    const unsigned slopes = filterTypeSlopes(type);
+    if (slopes == 0)
+        return slope;
+    for (int s = slope; s < kFilterSlopes; ++s)
+        if (slopes >> s & 1)
+            return s;
+    for (int s = kFilterSlopes - 1; s >= 0; --s)
+        if (slopes >> s & 1)
+            return s;
+    return slope;
+}
+static_assert(playedSlope(FilterType::BandPass, 0) == 1 && playedSlope(FilterType::BandPass, 2) == 3 &&
+                  playedSlope(FilterType::Notch, 3) == 3 && playedSlope(FilterType::LowPass, 0) == 0 &&
+                  playedSlope(FilterType::Ladder, 2) == 2 && playedSlope(FilterType::Comb, 2) == 2 &&
+                  playedSlope(FilterType::Diode, 1) == 3 && playedSlope(FilterType::SallenKeyLow, 3) == 1,
+              "slopes play as before");
 
 // Effects, run on the sum of all voices. Each slot of the chain holds one
 // effect of any type, or none, so a type can be used several times. A slot has
@@ -375,12 +642,18 @@ enum class FxType {
     Amp,      // a guitar amp: preamp stages, a tone stack and a power amp, then a cabinet (see src/amp.h)
     Utility,  // gain, balance, stereo width and the bass in mono
     Chorus,   // a few voices of the sound, each a short delay swept a share of a cycle apart from the next
+    LoFi,     // fewer bits and a lower rate, as an early digital converter
     Count
 };
 // Stored in projects by number: only append. Cubic is x - x^3/3 scaled to reach 1 at 1;
 // Gentle is x / (1 + |x|), which never quite gets there; the folds fold back what goes
-// past 1, smoothly (Sine Fold) or in straight lines (Fold); Custom is a drawn curve.
-enum class ClipMode { Hard, Soft, Asymmetric, Cubic, Gentle, SineFold, Fold, Custom, Count };
+// past 1, smoothly (Sine Fold) or in straight lines (Fold); Custom is a drawn curve. Stack is an overdrive's clip with
+// a small knee, run as a few stages in a row, each with a high-pass before its drive and a compressor after it (see
+// ClipCurve::stages and StackStage); the editor lists it before Custom (kClipModesOffered).
+enum class ClipMode { Hard, Soft, Asymmetric, Cubic, Gentle, SineFold, Fold, Custom, Stack, Count };
+// How many Stack stages a shaper's Stack can run in a row, each driven by its Drive (8 up to 0.19: a state stores the
+// count, so raising it changes no patch).
+constexpr int kMaxShaperStack = 16;
 // A parametric EQ band's shape: a bell, a shelf, a 12 dB per octave cut (where Q is the resonance and the gain does
 // nothing) or a notch (where Q sets the width and the gain does nothing). Stored in projects by number: only append.
 enum class PeqType { Peak, LowShelf, HighShelf, LowCut, HighCut, Notch, Count };
@@ -397,11 +670,15 @@ constexpr int kAmpOversamplings = 4; // 1x, 2x, 4x, 8x: the factor is 1 << the v
 constexpr int kDefaultAmpOversampling = 2;
 template <class E>
 inline E storedEnum(double value) { // a stored list's member, the first for a value out of its range
-    const long t = std::lround(value);
+    const long t = roundFast(value);
     return static_cast<E>(t < 0 || t >= static_cast<long>(E::Count) ? 0 : t);
 }
 inline int ampOversampling(double value) { // the factor
-    return 1 << static_cast<int>(std::clamp(std::lround(value), 0L, kAmpOversamplings - 1L));
+    return 1 << static_cast<int>(std::clamp(roundFast(value), 0L, kAmpOversamplings - 1L));
+}
+// The shaper effect's oversampling: stored as an amp's is, but from 2x (its value 1, to begin with) up to 8x.
+inline int shaperOversampling(double value) {
+    return 1 << static_cast<int>(std::clamp(roundFast(value), 1L, kAmpOversamplings - 1L));
 }
 // The mic's distance from the speaker: 0..1 on a log curve from 1 cm to 1 m.
 constexpr double kMinAmpDistanceCm = 1.0, kMaxAmpDistanceCm = 100.0;
@@ -417,7 +694,7 @@ constexpr bool isCut(PeqType type) { return type == PeqType::LowCut || type == P
 // Whether a band's Gain does anything: a cut's and a notch's don't.
 constexpr bool peqHasGain(PeqType type) { return !isCut(type) && type != PeqType::Notch; }
 inline PeqType peqType(double value) {
-    const long t = std::lround(value);
+    const long t = roundFast(value);
     return static_cast<PeqType>(t < 0 ? 0 : (t >= static_cast<long>(PeqType::Count) ? 0 : t));
 }
 enum class FxParam {
@@ -461,7 +738,7 @@ enum class FxParam {
     FilterMix,
     FilterSlope,
     // Compressor: stereo-linked and peak-sensing, with a soft knee Knee dB wide;
-    // Makeup is gain after it. See compressorCurve().
+    // Gain is the makeup gain after it. See compressorCurve().
     CompThreshold,
     CompRatio,
     CompKnee,
@@ -491,7 +768,7 @@ enum class FxParam {
     DelayLink,
     McOutput, // the three-band compressor's level after the mix
     // Reverb: a feedback delay network. Size scales its delay lines, Decay is the time it
-    // takes to fall 60 dB, Damping darkens the tail, Pre-Delay holds it back from the dry sound.
+    // takes to fall 60 dB, Damping darkens the tail, Pre (the pre-delay) holds it back from the dry sound.
     ReverbSize,
     ReverbDecay,
     ReverbDamping,
@@ -627,7 +904,7 @@ enum class FxParam {
     AmpOversampling,
     // Utility: Gain from silence up to +12 dB (see utilityGain()), Pan a balance that turns the other side down, Width
     // the sides against the middle (0 mono, 1 as it was, 2 twice as wide), and MonoBass a 12 dB per octave high-pass on
-    // the sides, so the bass below it is mono; at 0 it is off (see utilityMonoBassHz()).
+    // the sides, so the bass below it is mono; at 0 it is off (see cutoffOrOffHz()).
     UtilityGain,
     UtilityPan,
     UtilityWidth,
@@ -636,7 +913,7 @@ enum class FxParam {
     // shorter or longer) swept by Depth (up to half of it either way) at Rate, the voices' sweeps a share of a cycle
     // apart, so their pitches waver against each other. Spread pans the voices across the sides (0 all in the middle,
     // 1 from one side to the other); Feedback sends what the voices put out on each side back into its line. Mix takes
-    // the dry sound over to the voices alone (see Effects::runChorus()).
+    // the dry sound over to the voices alone (see fx::Chorus::run()).
     ChorusRate,
     ChorusDepth,
     ChorusDelay,
@@ -644,6 +921,41 @@ enum class FxParam {
     ChorusSpread,
     ChorusMix,
     ChorusVoices,
+    // The shaper's Stack curve run this many times in a row (1 to kMaxShaperStack), as ShaperParam::Stack.
+    ShaperStack,
+    // The filter's, past the fields it came with: its Formant type's vowel and its Morph type's place and mode, as a
+    // voice filter's (see FilterParam::Vowel, Morph and MorphMode).
+    FilterVowel,
+    FilterMorph,
+    FilterMorphMode,
+    // The phase disperser's, past the fields it came with (see fx::Disperser). Key Track moves Freq with the newest
+    // voice's pitch from C4 on, as the filter's does; Stretch makes each all-pass's delays so many samples long (as
+    // many at 48 kHz, as long a time at other rates), so its dispersion repeats every 48 kHz / Stretch.
+    DisperserKeyTrack,
+    DisperserStretch,
+    // The reverb's, past its first: Low Cut (Off at its bottom) and High Cut (letting everything through at its top)
+    // on what goes into its tail, and Diffusion, how much of the input all-passes' gains it takes (all at 1).
+    ReverbLowCut,
+    ReverbHighCut,
+    ReverbDiffusion,
+    // The delay's Duck: how far the echoes come down while what goes in is loud (see fx::Delay).
+    DelayDuck,
+    // The shaper's Tone, a tilt before its curve and the opposite one after (either way, none at 0), and how far it
+    // runs oversampled (as an amp's oversampling is stored, 2x to 8x; see shaperOversampling()).
+    ShaperTone,
+    ShaperOversampling,
+    // The compressor's high-pass on what its detector hears (Off at its bottom), so the bass doesn't pump it.
+    CompDetectorHp,
+    // The flanger through zero: the dry sound waits the sweep's middle, so the swept copy passes it.
+    FlangerThroughZero,
+    // The phaser's stages spread apart about where the sweep puts them, up to kPhaserSpreadOctaves.
+    PhaserSpread,
+    // Lo-Fi: Bits of resolution, held at Rate (Hz) between samples, Smooth taking the steps off as a converter's
+    // output filter does, and Mix.
+    LoFiBits,
+    LoFiRate,
+    LoFiSmooth,
+    LoFiMix,
     Count
 };
 // A split in the effects graph: Used puts it in the graph; Bands (2 or 3) cuts what goes in at Low, and at High too
@@ -711,7 +1023,10 @@ inline double chorusOffset(int voice, int voices) {
     return static_cast<double>(voice) / voices;
 }
 constexpr int kMaxDisperserStages = 64;
-constexpr double kMaxWidenerHighPass = 2000.0; // Hz, the top of the widener's High Pass knob
+constexpr double kPhaserSpreadOctaves = 3.0; // how far apart the phaser's stages go at full Spread
+constexpr int kMaxLoFiBits = 16;
+constexpr int kMaxDisperserStretch = 64; // at 48 kHz: the disperser's copies 750 Hz apart
+constexpr double kMaxWidenerHighPass = 2000.0; // Hz, the top of the widener's Cutoff knob
 constexpr double kMaxUtilityWidth = 2.0;       // the utility's Width at its top: the sides twice as loud
 constexpr double kMaxUtilityMonoBass = 500.0;  // Hz, the top of the utility's Mono Bass knob
 constexpr double kMaxFollowLowCut = 5000.0;    // Hz, the top of a Follower source's Low Cut knob
@@ -742,6 +1057,23 @@ constexpr double kMdLiftHeadroom = 12.0;
 // kMdRetiredThresholdMinDb, so a modulation's depth on one loads scaled (see readParams()).
 constexpr double kMdThresholdMinDb = -80.0;
 constexpr double kMdRetiredThresholdMinDb = -60.0;
+// An operator's Unison Detune reaches up to here (cents, the outermost copies' offset); before state version 13, to
+// kRetiredMaxUnisonDetune, so a modulation's depth on it loads scaled (see readParams()).
+constexpr double kMaxUnisonDetune = 200.0;
+constexpr double kRetiredMaxUnisonDetune = 100.0;
+// It is stored 0..1 on a square curve (ParamKind::UnisonDetune): 50 cents at the middle, so the knob, a host's and
+// modulation have room where detuning is usual. Before state version 19 it was stored in cents (see readParams()).
+inline double unisonDetuneCents(double norm) {
+    const double x = std::clamp(norm, 0.0, 1.0);
+    return kMaxUnisonDetune * x * x;
+}
+inline double normFromUnisonDetune(double cents) {
+    return std::sqrt(std::clamp(cents, 0.0, kMaxUnisonDetune) / kMaxUnisonDetune);
+}
+// The Unison Detune a new operator starts with (cents), and the one it started with before state version 19, which an
+// earlier state that leaves it out, as a sparse one does at its default, loads.
+constexpr double kDefaultUnisonDetune = 25.0;
+constexpr double kRetiredDefaultUnisonDetune = 20.0;
 
 // --- Layout. An *index* is a position in the param table, used by the DSP.
 // An *id* is what hosts store in projects and automation; ids are grouped per
@@ -810,16 +1142,34 @@ constexpr int kStripBypassBase = kSlotAuxBase + kAllSources * kSlots * kSlotAuxF
 // Each slot's curve (-1..1, 0 a straight line), which bends what its source puts out before the depth takes it, as
 // an envelope segment's curve bends the segment (see slotCurveValue()): kSlots a source, for every source in turn.
 constexpr int kSlotCurveBase = kStripBypassBase + (kAllSources - kMaxSources) * kSlots;
+// Each slot's aux depth (0..1, all of it to begin with): how far down its aux can take it (see auxScale()), kSlots a
+// source, for every source in turn. Set in the editor and hidden from hosts, like the curve.
+constexpr int kSlotAuxDepthBase = kSlotCurveBase + kAllSources * kSlots;
 // How each route into an operator acts on it (see RouteMode): a block per node it comes from (the operators, the
 // filters, then the shapers), a field per operator it goes into. An operator's own field, its feedback, is always
 // Phase and hidden.
 constexpr int kRouteSources = kOps + kFilters + kShapers;
-constexpr int kRouteModeBase = kSlotCurveBase + kAllSources * kSlots;
+constexpr int kRouteModeBase = kSlotAuxDepthBase + kAllSources * kSlots;
 // The effects chain's order as a state from before version 9 holds it: the slot at each of its kFxSlots places, in the
 // order they ran (see fxOrder()). Loading one wires them as the effects graph's line (see readParams()); since then the
 // graph's wires alone hold the order, and these do nothing.
 constexpr int kFxPositionBase = kRouteModeBase + kRouteSources * kOps;
-constexpr int kParamCount = kFxPositionBase + kFxSlots;
+// The operators as sources (see OpSourceParam).
+constexpr int kOpSourceBase = kFxPositionBase + kFxSlots;
+// The sequencer: its settings, each pattern's length and loop, then each pattern's notes, then each pattern's curves,
+// then each pattern's notes' bends (see SeqParam). Only ever read as set; the notes, curves and bends are hidden from
+// hosts, like the drawn shapes.
+constexpr int kSeqBase = kOpSourceBase + kOps * kOpSourceParamCount;
+constexpr int kSeqPatternBase = kSeqBase + kSeqParamCount;
+constexpr int kSeqNoteBase = kSeqPatternBase + kSeqPatterns * kSeqPatternParamCount;
+constexpr int kSeqCurveBase = kSeqNoteBase + kSeqPatterns * kSeqNotes * kSeqNoteParamCount;
+constexpr int kSeqMacroCurveBase = kSeqCurveBase + kSeqPatterns * kSeqFirstCurves * kSeqCurveParamCount;
+constexpr int kSeqNoteBendBase = kSeqMacroCurveBase + kSeqPatterns * kMacros * kSeqCurveParamCount;
+// The operators' drawn envelopes' shapes (see OpParam::EnvMode), each laid out as a freeform shape (see ShapeParam).
+constexpr int kOpEnvShapeBase = kSeqNoteBendBase + kSeqPatterns * kSeqNotes * kSeqNoteBendParamCount;
+// The patch's own tuning (see TuningParam).
+constexpr int kTuningBase = kOpEnvShapeBase + kOps * kShapeParamCount;
+constexpr int kParamCount = kTuningBase + kTuningParamCount;
 // The params before the shapes: what LFOs, envelopes and hosts can modulate,
 // and what voices read with modulation applied. Shapes are only ever read as set.
 constexpr int kModulatedCount = kShapeBase;
@@ -827,6 +1177,50 @@ constexpr int kModulatedCount = kShapeBase;
 constexpr int kVoiceParamCount = kFxBase;
 
 constexpr int paramIndex(GlobalParam p) { return static_cast<int>(p); }
+constexpr int paramIndex(SeqParam p) { return kSeqBase + static_cast<int>(p); }
+constexpr int paramIndex(TuningParam p) { return kTuningBase + static_cast<int>(p); }
+constexpr int tuningDegreeIndex(int degree) { return paramIndex(TuningParam::Degree) + degree; }
+constexpr int tuningMapIndex(int entry) { return paramIndex(TuningParam::Map) + entry; }
+// Swing, Gate, Velocity and Humanize, then the pattern picked: the sequencer's settings that modulation moves, as it
+// moves the effects (the pattern in whole steps). Past kModulatedCount, which the voices and the effects read, they
+// take the host's and the macros' modulation and the newest voice's slots (or the last one's as the effects ring out)
+// a stretch at a time (see Synth::feedSeqFeel()), each by its place in this list.
+constexpr int kSeqFeelCount = 5;
+static_assert(static_cast<int>(SeqParam::Humanize) - static_cast<int>(SeqParam::Swing) == 3);
+constexpr int seqFeelIndex(int k) { return k < 4 ? paramIndex(SeqParam::Swing) + k : paramIndex(SeqParam::Pattern); }
+constexpr int seqFeelOf(int index) {
+    if (index == paramIndex(SeqParam::Pattern))
+        return 4;
+    const int k = index - paramIndex(SeqParam::Swing);
+    return k >= 0 && k < 4 ? k : -1;
+}
+constexpr bool isSeqFeel(int index) { return seqFeelOf(index) >= 0; }
+constexpr int paramIndex(int pattern, SeqPatternParam p) {
+    return kSeqPatternBase + pattern * kSeqPatternParamCount + static_cast<int>(p);
+}
+// Note `note` of pattern `pattern`.
+constexpr int seqNoteIndex(int pattern, int note, SeqNoteParam p) {
+    return kSeqNoteBase + (pattern * kSeqNotes + note) * kSeqNoteParamCount + static_cast<int>(p);
+}
+// Pattern `pattern`'s curve `curve`: its point count, and a field of a point.
+constexpr int seqCurveCountIndex(int pattern, SeqCurve curve) {
+    const int macro = seqCurveMacro(curve);
+    return macro >= 0 ? kSeqMacroCurveBase + (pattern * kMacros + macro) * kSeqCurveParamCount
+                      : kSeqCurveBase + (pattern * kSeqFirstCurves + static_cast<int>(curve)) * kSeqCurveParamCount;
+}
+constexpr int seqCurveIndex(int pattern, SeqCurve curve, int point, PointField field) {
+    return seqCurveCountIndex(pattern, curve) + static_cast<int>(SeqCurveParam::Points) + 3 * point +
+           static_cast<int>(field);
+}
+// Note `note` of pattern `pattern`'s bend: its point count, and a field of a point.
+constexpr int seqNoteBendCountIndex(int pattern, int note) {
+    return kSeqNoteBendBase + (pattern * kSeqNotes + note) * kSeqNoteBendParamCount;
+}
+constexpr int seqNoteBendIndex(int pattern, int note, int point, PointField field) {
+    return seqNoteBendCountIndex(pattern, note) + static_cast<int>(SeqNoteBendParam::Points) + 3 * point +
+           static_cast<int>(field);
+}
+constexpr bool isSeqParam(int index) { return index >= kSeqBase && index < kOpEnvShapeBase; }
 constexpr int paramIndex(int op, OpParam p) { return kOpBase + op * kOpParamCount + static_cast<int>(p); }
 // Amount by which operator `from` modulates operator `to`; from == to is feedback.
 constexpr int matrixIndex(int from, int to) { return kMatrixBase + from * kOps + to; }
@@ -899,7 +1293,7 @@ constexpr double fxPortValue(int port) { return port < 0 ? 0.0 : port + 1.0; }
 inline int fxPortOf(double value) {
     if (!(value >= 0.5 && value < kFxPorts + 0.5)) // NaN too
         return -1;
-    return static_cast<int>(std::lround(value)) - 1;
+    return static_cast<int>(roundFast(value)) - 1;
 }
 // The split a param belongs to, -1 for other params.
 constexpr int splitOf(int index) {
@@ -964,9 +1358,11 @@ constexpr bool sourceFieldUsedBy(SourceParam f, SourceType t) {
     case SourceParam::Sync:
     case SourceParam::Division:
     case SourceParam::Free:
-    case SourceParam::OneShot:
-    case SourceParam::Anchor:
+    case SourceParam::Global:
         return runsLfo(t);
+    case SourceParam::OneShot:
+    case SourceParam::Anchor: // Random only retriggers or runs free (see lfoClock())
+        return runsLfo(t) && t != SourceType::Random;
     case SourceParam::RandomSmooth:
     case SourceParam::RandomChaos:
         return t == SourceType::Random;
@@ -984,35 +1380,17 @@ constexpr bool sourceFieldUsedBy(SourceParam f, SourceType t) {
     case SourceParam::FollowRms:
     case SourceParam::FollowLowCut:
         return t == SourceType::Follower;
+    case SourceParam::CurveSustain:
+    case SourceParam::LoopStart:
+    case SourceParam::LoopEnd:
+    case SourceParam::CurveSlew:
+        return t == SourceType::Curve;
     default:
         return f < SourceParam::Attack ? t == SourceType::Lfo : t == SourceType::Env;
     }
 }
-// Whether the LFO in place `source` follows the host's transport (see SourceParam), or runs on one clock all voices
-// share (an anchored one too, while the transport is stopped), reading its params through `get`. A one-shot is
-// neither.
-template <class Get>
-bool lfoAnchored(const Get &get, int source) {
-    return get(paramIndex(source, SourceParam::Anchor)) >= 0.5 && get(paramIndex(source, SourceParam::OneShot)) < 0.5;
-}
-template <class Get>
-bool lfoShared(const Get &get, int source) {
-    return get(paramIndex(source, SourceParam::OneShot)) < 0.5 &&
-           (get(paramIndex(source, SourceParam::Free)) >= 0.5 ||
-            get(paramIndex(source, SourceParam::Anchor)) >= 0.5);
-}
-// What an LFO's Free, Anchor and One-Shot make of it, as the engine reads them (One-Shot over Anchor over Free): the
-// editor picks one, setting the switches for it.
-enum class LfoClock { Retrigger, Free, Anchor, OneShot, Count };
-template <class Get>
-LfoClock lfoClock(const Get &get, int source) {
-    return get(paramIndex(source, SourceParam::OneShot)) >= 0.5  ? LfoClock::OneShot
-           : get(paramIndex(source, SourceParam::Anchor)) >= 0.5 ? LfoClock::Anchor
-           : get(paramIndex(source, SourceParam::Free)) >= 0.5   ? LfoClock::Free
-                                                                 : LfoClock::Retrigger;
-}
 inline SourceType sourceType(double value) {
-    const long t = std::lround(value);
+    const long t = roundFast(value);
     return static_cast<SourceType>(t < 0 ? 0 : (t >= static_cast<long>(SourceType::Count) ? 0 : t));
 }
 // The shape the source in place `source` runs as an LFO: its Shape, Random for a Random source, or Custom (its
@@ -1024,14 +1402,110 @@ LfoShape lfoShape(const Get &get, int source) {
         return LfoShape::Random;
     if (type == SourceType::Curve)
         return LfoShape::Custom;
-    const long shape = std::lround(get(paramIndex(source, SourceParam::Shape)));
+    const long shape = roundFast(get(paramIndex(source, SourceParam::Shape)));
     return static_cast<LfoShape>(std::clamp(shape, 0l, static_cast<long>(LfoShape::Count) - 1));
+}
+// Whether the Curve in place `source` is in Sustain, reading its params through `get`: from each note it plays from
+// its Phase on into its loop region and loops it while the key is down (or the sustain pedal holds the note); let go,
+// it leaves the loop at once, from the level it is at, and plays on to the curve's end, where it stays. Only a Curve
+// has it, and it wins over the other clock modes' switches.
+template <class Get>
+bool lfoSustain(const Get &get, int source) {
+    return get(paramIndex(source, SourceParam::CurveSustain)) >= 0.5 &&
+           sourceType(get(paramIndex(source, SourceParam::Type))) == SourceType::Curve;
+}
+// Whether the LFO in place `source` follows the host's transport (see SourceParam), or runs on one clock all voices
+// share (an anchored one too, while the transport is stopped), reading its params through `get`. A one-shot is
+// neither, nor is a Curve in Sustain. A random one (Random, or the retired Random shape) is never anchored nor
+// one-shot: its values can't be told ahead, so neither means anything to it. Anchored, it runs free; one-shot, it
+// retriggers (as lfoShared() says).
+// Global, as the DX7's LFO runs (added later, so it wins over Free, Anchor and One-Shot, and a Curve's Sustain over it):
+// one clock all voices share, as a free one's, which every note (a key struck, legato or not) starts again at its
+// Phase for every voice playing.
+template <class Get>
+bool lfoGlobal(const Get &get, int source) {
+    return get(paramIndex(source, SourceParam::Global)) >= 0.5 && !lfoSustain(get, source);
+}
+template <class Get>
+bool lfoAnchored(const Get &get, int source) {
+    return get(paramIndex(source, SourceParam::Anchor)) >= 0.5 &&
+           get(paramIndex(source, SourceParam::OneShot)) < 0.5 && lfoShape(get, source) != LfoShape::Random &&
+           !lfoSustain(get, source) && !lfoGlobal(get, source);
+}
+template <class Get>
+bool lfoOneShot(const Get &get, int source) {
+    return get(paramIndex(source, SourceParam::OneShot)) >= 0.5 && lfoShape(get, source) != LfoShape::Random &&
+           !lfoSustain(get, source) && !lfoGlobal(get, source);
+}
+template <class Get>
+bool lfoShared(const Get &get, int source) {
+    return lfoGlobal(get, source) ||
+           (get(paramIndex(source, SourceParam::OneShot)) < 0.5 &&
+            (get(paramIndex(source, SourceParam::Free)) >= 0.5 ||
+             get(paramIndex(source, SourceParam::Anchor)) >= 0.5) &&
+            !lfoSustain(get, source));
+}
+// What an LFO's Free, Global, Anchor and One-Shot make of it, as the engine reads them (Global over One-Shot over
+// Anchor over Free), and a Curve's Sustain (over them all): the editor picks one, setting the switches for it, in this
+// order (not stored: the switches are). A random one only retriggers, runs free or global (kRandomClocks).
+enum class LfoClock { Retrigger, Free, Global, Anchor, OneShot, Sustain, Count };
+constexpr int kRandomClocks = static_cast<int>(LfoClock::Anchor);
+template <class Get>
+LfoClock lfoClock(const Get &get, int source) {
+    if (lfoShape(get, source) == LfoShape::Random)
+        return lfoGlobal(get, source)   ? LfoClock::Global
+               : lfoShared(get, source) ? LfoClock::Free
+                                        : LfoClock::Retrigger;
+    return lfoSustain(get, source)                               ? LfoClock::Sustain
+           : lfoGlobal(get, source)                              ? LfoClock::Global
+           : get(paramIndex(source, SourceParam::OneShot)) >= 0.5 ? LfoClock::OneShot
+           : get(paramIndex(source, SourceParam::Anchor)) >= 0.5 ? LfoClock::Anchor
+           : get(paramIndex(source, SourceParam::Free)) >= 0.5   ? LfoClock::Free
+                                                                 : LfoClock::Retrigger;
 }
 // Whether the LFO in place `source` stands still: unsynced, at a Rate of 0 Hz. A random one then takes a value of its
 // own as each note starts, at once, and holds it.
 template <class Get>
 bool lfoHeld(const Get &get, int source) {
     return get(paramIndex(source, SourceParam::Sync)) < 0.5 && get(paramIndex(source, SourceParam::Rate)) <= 0.0;
+}
+// A loop region along an LFO's cycle (0..1), its start no later than its end. A Curve's is its LoopStart and LoopEnd,
+// in order (a state can hold them the other way round); every other source's is the whole cycle, as a new Curve's is.
+// Rate is still the whole cycle's, so a region plays at the speed it is drawn.
+struct LfoLoop {
+    double start = 0.0, end = 1.0;
+};
+template <class Get>
+LfoLoop lfoLoop(const Get &get, int source) {
+    if (sourceType(get(paramIndex(source, SourceParam::Type))) != SourceType::Curve)
+        return {};
+    double a = get(paramIndex(source, SourceParam::LoopStart)), b = get(paramIndex(source, SourceParam::LoopEnd));
+    a = std::isfinite(a) ? std::clamp(a, 0.0, 1.0) : 0.0;
+    b = std::isfinite(b) ? std::clamp(b, 0.0, 1.0) : 1.0;
+    return a <= b ? LfoLoop{a, b} : LfoLoop{b, a};
+}
+// Where a phase that stood at `before` and has moved on to `phase` stands, looping `loop` (as Retrigger, Free and a
+// Curve's Sustain while its key is down loop): reaching the loop's end, it comes round to the loop's start, as far into
+// the loop as it went past the end. A phase past the loop's end (a note started it there, or the loop moved) runs on to
+// the cycle's end first. A loop of no length holds at its start. Over the whole cycle this is phase - floor(phase), to
+// the bit. Returns whether it came round.
+inline bool loopPhase(double before, double &phase, LfoLoop loop) {
+    const double end = before <= loop.end ? loop.end : 1.0;
+    if (phase < end)
+        return false;
+    const double length = loop.end - loop.start;
+    phase = length > 0.0 ? loop.start + std::fmod(phase - end, length) : loop.start;
+    return true;
+}
+// Where an anchored LFO stands `cycles` cycles after the song's start, where it stood at `start` (its Phase): its loop
+// comes round every (end - start) of a cycle, as it does running. Over the whole cycle this is the fraction of
+// cycles + start, to the bit.
+inline double anchoredPhase(double cycles, double start, LfoLoop loop) {
+    const double length = loop.end - loop.start;
+    if (!(length > 0.0))
+        return loop.start;
+    const double at = (cycles + start - loop.start) / length;
+    return loop.start + length * (at - std::floor(at));
 }
 // The shaper a param belongs to, and which of its fields it is; -1 / Count for other params.
 constexpr int shaperOf(int index) {
@@ -1089,6 +1563,16 @@ constexpr FxFieldRun kFxFieldRuns[] = {
     {FxParam::AmpModel, FxParam::AmpOversampling, FxType::Amp},
     {FxParam::UtilityGain, FxParam::UtilityMonoBass, FxType::Utility},
     {FxParam::ChorusRate, FxParam::ChorusVoices, FxType::Chorus},
+    {FxParam::ShaperStack, FxParam::ShaperStack, FxType::Shaper},
+    {FxParam::FilterVowel, FxParam::FilterMorphMode, FxType::Filter},
+    {FxParam::DisperserKeyTrack, FxParam::DisperserStretch, FxType::Disperser},
+    {FxParam::ReverbLowCut, FxParam::ReverbDiffusion, FxType::Reverb},
+    {FxParam::DelayDuck, FxParam::DelayDuck, FxType::Delay},
+    {FxParam::ShaperTone, FxParam::ShaperOversampling, FxType::Shaper},
+    {FxParam::CompDetectorHp, FxParam::CompDetectorHp, FxType::Compressor},
+    {FxParam::FlangerThroughZero, FxParam::FlangerThroughZero, FxType::Flanger},
+    {FxParam::PhaserSpread, FxParam::PhaserSpread, FxType::Phaser},
+    {FxParam::LoFiBits, FxParam::LoFiMix, FxType::LoFi},
 };
 // Whether the runs take every field once, in order, up to the last.
 constexpr bool fxFieldRunsCoverAll() {
@@ -1114,7 +1598,7 @@ constexpr FxType fxTypeOfField(FxParam f) {
     return field >= 0 && field < kFxParamCount ? kFxFieldTypes[static_cast<size_t>(field)] : FxType::None;
 }
 inline FxType fxType(double value) {
-    const long t = std::lround(value);
+    const long t = roundFast(value);
     return static_cast<FxType>(t < 0 ? 0 : (t >= static_cast<long>(FxType::Count) ? 0 : t));
 }
 // Fields of band `band` of the parametric EQ: the first two bands' sit together, the third's came later.
@@ -1160,23 +1644,25 @@ constexpr int shapeFieldIndex(int base, int point, PointField field) {
     return base + static_cast<int>(ShapeParam::Points) + 3 * point + static_cast<int>(field);
 }
 constexpr int clipCurveCountIndex(int slot) { return kClipCurveBase + slot * kShapeParamCount; }
+// An operator's drawn envelope's shape, by the index of its point count (see OpParam::EnvMode).
+constexpr int opEnvShapeIndex(int op) { return kOpEnvShapeBase + op * kShapeParamCount; }
 // Shapers come as effects and in the voices, alike but for their params' places. A shaper unit is an effect slot
 // (0..kFxSlots - 1), or kFxSlots + a voice shaper; its fields, `curve` being its drawn curve's point count.
 constexpr int kShaperUnits = kFxSlots + kShapers;
 struct ShaperParams {
-    int mode, drive, output, mix, link, curve, symmetric;
+    int mode, drive, output, mix, link, curve, symmetric, stack;
 };
 constexpr ShaperParams shaperParams(int unit) {
     if (unit < kFxSlots)
         return {paramIndex(unit, FxParam::ShaperMode),  paramIndex(unit, FxParam::ShaperDrive),
                 paramIndex(unit, FxParam::ShaperOutput), paramIndex(unit, FxParam::ShaperMix),
                 paramIndex(unit, FxParam::ShaperLink),   clipCurveCountIndex(unit),
-                paramIndex(unit, FxParam::ShaperSymmetric)};
+                paramIndex(unit, FxParam::ShaperSymmetric), paramIndex(unit, FxParam::ShaperStack)};
     const int shaper = unit - kFxSlots;
     return {paramIndex(shaper, ShaperParam::Mode),   paramIndex(shaper, ShaperParam::Drive),
             paramIndex(shaper, ShaperParam::Output), paramIndex(shaper, ShaperParam::Mix),
             paramIndex(shaper, ShaperParam::Link),   shaperCurveCountIndex(shaper),
-            paramIndex(shaper, ShaperParam::Symmetric)};
+            paramIndex(shaper, ShaperParam::Symmetric), paramIndex(shaper, ShaperParam::Stack)};
 }
 // Every source's slots can be bypassed: the places' with their own, the others' after the slots' auxes.
 constexpr int slotBypassIndex(int source, int slot) {
@@ -1192,7 +1678,7 @@ constexpr int partialLevelIndex(int op, int partial) {
 constexpr int partialPhaseIndex(int op, int partial) { return partialLevelIndex(op, partial) + 1; }
 constexpr int partialCountIndex(int op) { return kPartialCountBase + op; }
 // How many partials a Custom wave plays, from its count param.
-inline int partialCount(double value) { return static_cast<int>(std::clamp(std::lround(value), 1L, long{kPartials})); }
+inline int partialCount(double value) { return static_cast<int>(std::clamp(roundFast(value), 1L, long{kPartials})); }
 constexpr int bypassSourceOf(int index) {
     return index >= kSlotBypassBase && index < kPartialBase ? (index - kSlotBypassBase) / kSlots
            : index >= kStripBypassBase && index < kSlotCurveBase ? kMaxSources + (index - kStripBypassBase) / kSlots
@@ -1228,6 +1714,9 @@ constexpr int paramIndex(NoteParam p) { return kNoteBase + static_cast<int>(p); 
 constexpr int paramIndex(WheelParam p) { return kWheelBase + static_cast<int>(p); }
 constexpr int paramIndex(VelocityParam p) { return kVelocityBase + static_cast<int>(p); }
 constexpr int paramIndex(BendParam p) { return kBendBase + static_cast<int>(p); }
+constexpr int paramIndex(int op, OpSourceParam p) {
+    return kOpSourceBase + op * kOpSourceParamCount + static_cast<int>(p);
+}
 // The knob whose value a macro (kMaxSources + macro) or the mod wheel puts out.
 constexpr int stripKnobIndex(int source) {
     return isWheel(source) ? paramIndex(GlobalParam::ModWheel) : paramIndex(source - kMaxSources, MacroParam::Value);
@@ -1237,9 +1726,11 @@ constexpr int macroOf(int index) {
     return index >= kMacroBase && index < kNoteBase ? (index - kMacroBase) / kMacroParamCount : -1;
 }
 // A source's slots, for kMaxSources + macro on a macro's, for kNoteSource the note source's, for kWheelSource
-// the mod wheel's, for kVelocitySource the velocity source's and for kBendSource the pitch bend's.
+// the mod wheel's, for kVelocitySource the velocity source's, for kBendSource the pitch bend's and for kOpSource + op
+// the operator's.
 constexpr int slotTargetIndex(int source, int slot) {
-    return isBend(source)       ? paramIndex(BendParam::Slots) + 2 * slot
+    return isOpSource(source)   ? paramIndex(source - kOpSource, OpSourceParam::Slots) + 2 * slot
+           : isBend(source)     ? paramIndex(BendParam::Slots) + 2 * slot
            : isVelocity(source) ? paramIndex(VelocityParam::Slots) + 2 * slot
            : isWheel(source)  ? paramIndex(WheelParam::Slots) + 2 * slot
            : isNote(source)   ? paramIndex(NoteParam::Slots) + 2 * slot
@@ -1254,41 +1745,79 @@ constexpr int slotScaleIndex(int source, int slot) {
     return kSlotAuxBase + (source * kSlots + slot) * kSlotAuxFields + static_cast<int>(SlotAuxParam::Amount);
 }
 constexpr int slotCurveIndex(int source, int slot) { return kSlotCurveBase + source * kSlots + slot; }
+constexpr int slotAuxDepthIndex(int source, int slot) { return kSlotAuxDepthBase + source * kSlots + slot; }
+// What a slot's depth is scaled by while its aux puts out `out` (0..1), at aux depth `depth` (0..1): at 1 by all of
+// `out` (silenced at 0), at 0.7 by 30 % at least, at 0 not at all. At 1 it is `out` exactly.
+constexpr double auxScale(double depth, double out) { return 1.0 - depth + depth * out; }
 // How the route from node `from` (an operator, then the filters, then the shapers, as the routing graph numbers them)
 // into operator `to` acts on it.
 constexpr int routeModeIndex(int from, int to) { return kRouteModeBase + from * kOps + to; }
 // The node a route's mode param comes from and the operator it goes into, or -1 for other params.
 constexpr int routeModeFrom(int index) {
-    return index >= kRouteModeBase && index < kParamCount ? (index - kRouteModeBase) / kOps : -1;
+    return index >= kRouteModeBase && index < kFxPositionBase ? (index - kRouteModeBase) / kOps : -1;
 }
 constexpr int routeModeTo(int index) {
-    return index >= kRouteModeBase && index < kParamCount ? (index - kRouteModeBase) % kOps : -1;
+    return index >= kRouteModeBase && index < kFxPositionBase ? (index - kRouteModeBase) % kOps : -1;
 }
-// The source an aux or Amount param belongs to; -1 for other params.
-constexpr int auxSourceOf(int index) {
-    return index >= kSlotAuxBase && index < kSlotAuxBase + kAllSources * kSlots * kSlotAuxFields
-               ? (index - kSlotAuxBase) / (kSlots * kSlotAuxFields)
-               : -1;
+// An operator's feedback's mode (see FeedbackMode): its route into itself's mode param, hidden as it always was.
+constexpr int feedbackModeIndex(int op) { return routeModeIndex(op, op); }
+constexpr bool isFeedbackModeParam(int index) {
+    return routeModeFrom(index) >= 0 && routeModeFrom(index) == routeModeTo(index);
 }
 // The source an Aux param's value names, or -1 for none.
 inline int slotAuxSource(double value) {
-    const long source = std::lround(value) - 1;
+    const long source = roundFast(value) - 1;
     return source >= 0 && source < kAllSources ? static_cast<int>(source) : -1;
 }
 inline double slotAuxValue(int source) { return source < 0 ? 0.0 : source + 1.0; }
-// The sources that run in each voice (the places, the note source, velocity and the pitch bend), whose output differs
-// from voice to voice; the macros and the mod wheel are the same for all.
+// A source's number as states and presets store it (an aux's value, the MODS view's empty modulations) and as the ids
+// of its slots' auxes, curves and aux depths are laid out: the numbers sources had when there were kFirstSources places
+// (the places, the macros, the note source, the mod wheel, velocity, the pitch bend and the operators), then the places
+// added later. In memory the places come first, all of them.
+constexpr int kStripSources = kAllSources - kMaxSources; // the sources after the places
+constexpr int storedSource(int source) {
+    return source < kFirstSources ? source
+           : source < kMaxSources ? source + kStripSources
+                                  : source - (kMaxSources - kFirstSources);
+}
+constexpr int sourceOfStored(int stored) {
+    return stored < kFirstSources                 ? stored
+           : stored < kFirstSources + kStripSources ? stored + (kMaxSources - kFirstSources)
+                                                    : stored - kStripSources;
+}
+constexpr bool storedSourcesRoundTrip() {
+    for (int source = 0; source < kAllSources; ++source)
+        if (sourceOfStored(storedSource(source)) != source || storedSource(source) < 0 ||
+            storedSource(source) >= kAllSources)
+            return false;
+    return true;
+}
+static_assert(storedSourcesRoundTrip() && storedSource(kMaxSources) == kFirstSources &&
+                  storedSource(kFirstSources) == kFirstSources + kStripSources,
+              "the stored source numbers moved");
+// An Aux param's value as a state stores it (its source by its stored number), and back.
+inline double storedAuxValue(double value) {
+    const int source = slotAuxSource(value);
+    return slotAuxValue(source < 0 ? -1 : storedSource(source));
+}
+inline double auxValueOfStored(double value) {
+    const int stored = slotAuxSource(value);
+    return slotAuxValue(stored < 0 ? -1 : sourceOfStored(stored));
+}
+// The sources that run in each voice (the places, the note source, velocity, the pitch bend and the operators), whose
+// output differs from voice to voice; the macros and the mod wheel are the same for all.
 constexpr bool runsPerVoice(int source) { return !hasKnob(source); }
 // The on/off switch of a source.
 constexpr int sourceEnabledIndex(int source) { return paramIndex(source, SourceParam::Enabled); }
 // The switch that makes a source bipolar, and its value when it does: an LFO's Unipolar off, the Bipolar of an
-// envelope (as of `type`), a macro, the note source, the mod wheel, velocity or the pitch bend on.
+// envelope (as of `type`), a macro, the note source, the mod wheel, velocity, the pitch bend or an operator on.
 struct Polarity {
     int index;
     double bipolar;
 };
 constexpr Polarity polarityOf(int source, SourceType type) {
-    return isBend(source)             ? Polarity{paramIndex(BendParam::Bipolar), 1.0}
+    return isOpSource(source)         ? Polarity{paramIndex(source - kOpSource, OpSourceParam::Bipolar), 1.0}
+           : isBend(source)           ? Polarity{paramIndex(BendParam::Bipolar), 1.0}
            : isVelocity(source)       ? Polarity{paramIndex(VelocityParam::Bipolar), 1.0}
            : isWheel(source)          ? Polarity{paramIndex(WheelParam::Bipolar), 1.0}
            : isNote(source)           ? Polarity{paramIndex(NoteParam::Bipolar), 1.0}
@@ -1319,14 +1848,15 @@ struct Section {
 
 constexpr Section kSections[] = {
     {0, 1, kGlobalCount, 0, 100},
-    {kOpBase, kOps, kOpParamCount, 100, 50},
     {kMatrixBase, kOps, kOps, 400, 10},
     {kFilterModBase, kFilters, kOps, 500, 10},
     {kFilterBase, kFilters, kFilterParamCount, 800, 20},
     {kFilterLinkBase, 1, kFilterLinks, 900, 100},
     {kShaperBase, kShapers, kShaperParamCount, 600, 50},
 
-    {kSlotBypassBase, kMaxSources, kSlots, 9000, 20},
+    // The places' bypasses: the first kFirstSources', then those added later, after the strip sources' (below).
+    {kSlotBypassBase, kFirstSources, kSlots, 9000, 20},
+    {kSlotBypassBase + kFirstSources * kSlots, kMaxSources - kFirstSources, kSlots, 9680, 20},
     {kPartialBase, kOps, 2 * kFirstPartials, 10000, 100},
     {kMacroBase, kMacros, kMacroParamCount, 11000, 40},
     {kNoteBase, 1, kNoteParamCount, 11400, 100},
@@ -1335,12 +1865,26 @@ constexpr Section kSections[] = {
     {kLaterPartialBase, kOps, 2 * (kPartials - kFirstPartials), 14100, 100},
     {kVelocityBase, 1, kVelocityParamCount, 11600, 100},
     {kBendBase, 1, kBendParamCount, 11700, 100},
-    // A block per source, in source order: sources added later take blocks after these.
-    {kSlotAuxBase, kAllSources, kSlots * kSlotAuxFields, 22000, 40},
-    // A block per source under the keyboard, in source order, after the places' bypasses.
-    {kStripBypassBase, kAllSources - kMaxSources, kSlots, 9320, 20},
-    // A block per source, in source order, as the auxes'.
-    {kSlotCurveBase, kAllSources, kSlots, 24000, 20},
+    // A block per source, by its stored number (see storedSource()): the first kFirstSources places, the places added
+    // later, then the strip sources, in memory's order. The blocks fill their room: a source added later needs a
+    // range of its own.
+    {kSlotAuxBase, kFirstSources, kSlots * kSlotAuxFields, 22000, 40},
+    {kSlotAuxBase + kFirstSources * kSlots * kSlotAuxFields, kMaxSources - kFirstSources, kSlots * kSlotAuxFields,
+     22000 + (kFirstSources + kStripSources) * 40, 40},
+    {kSlotAuxBase + kMaxSources * kSlots * kSlotAuxFields, kStripSources, kSlots * kSlotAuxFields,
+     22000 + kFirstSources * 40, 40},
+    // A block per source under the keyboard, in source order, after the first places' bypasses.
+    {kStripBypassBase, kStripSources, kSlots, 9320, 20},
+    // A block per source, by its stored number, as the auxes'.
+    {kSlotCurveBase, kFirstSources, kSlots, 24000, 20},
+    {kSlotCurveBase + kFirstSources * kSlots, kMaxSources - kFirstSources, kSlots,
+     24000 + (kFirstSources + kStripSources) * 20, 20},
+    {kSlotCurveBase + kMaxSources * kSlots, kStripSources, kSlots, 24000 + kFirstSources * 20, 20},
+    // A block per source, by its stored number, as the auxes'.
+    {kSlotAuxDepthBase, kFirstSources, kSlots, 49000, 20},
+    {kSlotAuxDepthBase + kFirstSources * kSlots, kMaxSources - kFirstSources, kSlots,
+     49000 + (kFirstSources + kStripSources) * 20, 20},
+    {kSlotAuxDepthBase + kMaxSources * kSlots, kStripSources, kSlots, 49000 + kFirstSources * 20, 20},
     // A block per node a route comes from, in the routing graph's order: ids that were never used, between the
     // shapers' and the filters'.
     {kRouteModeBase, kRouteSources, kOps, 700, 10},
@@ -1353,17 +1897,37 @@ constexpr Section kSections[] = {
     // Its sums, then the wires into them.
     {kFxSumBase, kFxSums, kSumParamCount, 35100, 20},
     {kFxSumInputBase, kFxSums, kFxSumInputs * kFxInputFields, 35200, 20},
+    // The sequencer: its settings, its patterns' lengths and loops, then their notes, pattern by pattern.
+    {kSeqBase, 1, kSeqParamCount, 40000, 100},
+    {kSeqPatternBase, kSeqPatterns, kSeqPatternParamCount, 40100, 10},
+    {kSeqNoteBase, kSeqPatterns * kSeqNotes, kSeqNoteParamCount, 41000, 10},
+    {kSeqCurveBase, kSeqPatterns * kSeqFirstCurves, kSeqCurveParamCount, 47000, 200},
+    // The macros' curves, pattern by pattern.
+    {kSeqMacroCurveBase, kSeqPatterns * kMacros, kSeqCurveParamCount, 50000, 200},
+    // The notes' bends, pattern by pattern.
+    {kSeqNoteBendBase, kSeqPatterns * kSeqNotes, kSeqNoteBendParamCount, 64000, 32},
+    // The operators' drawn envelopes' shapes.
+    {kOpEnvShapeBase, kOps, kShapeParamCount, 81000, 200},
+    // The patch's own tuning.
+    {kTuningBase, 1, kTuningParamCount, 84000, 300},
+    // The operators as sources.
+    {kOpSourceBase, kOps, kOpSourceParamCount, 57000, 40},
 };
 
 // Sources had kFirstSlots slots at first. Their fields keep the ids they had
-// then, from 2800 on, and the slots added later have ids of their own, from 6000 on.
+// then, from 2800 on, and the slots added later have ids of their own, from 6000 on. The fields added once the 40
+// from 2800 on had run out (a Follower's past its Input) have ids of their own, from 85000 on. So for the first
+// kFirstSources places: those added later have every field from 58000 on (see kSplitSections).
 constexpr int kFirstSlotsEnd = static_cast<int>(SourceParam::Slots) + 2 * kFirstSlots; // first later slot field
 constexpr int kLaterSlotFields = 2 * (kSlots - kFirstSlots);
-constexpr int kSourceFields = kSourceParamCount - kLaterSlotFields; // the fields with ids from 2800 on
 constexpr clap_id kSourceIdBase = 2800, kSourceIdStride = 40;
 constexpr clap_id kLaterSlotIdBase = 6000, kLaterSlotIdStride = 30;
-static_assert(kSourceFields <= static_cast<int>(kSourceIdStride) &&
-              kLaterSlotFields <= static_cast<int>(kLaterSlotIdStride));
+constexpr clap_id kSourceRestIdBase = 85000, kSourceRestIdStride = 20;
+// The fields with ids from 2800 on, and those past them, from 85000 on.
+constexpr int kSourceFields = std::min(kSourceParamCount - kLaterSlotFields, static_cast<int>(kSourceIdStride));
+constexpr int kSourceRestFields = kSourceParamCount - kLaterSlotFields - kSourceFields;
+static_assert(kLaterSlotFields <= static_cast<int>(kLaterSlotIdStride) &&
+              kSourceRestFields <= static_cast<int>(kSourceRestIdStride));
 
 // Sections whose fields ran out of room: a block's fields have ids in one range after another, the first `fields` of
 // them from the first range's `base` on, `stride` a block, the next from the second's, and so on; the last range takes
@@ -1382,6 +1946,8 @@ struct SplitSection {
 };
 
 constexpr SplitSection kSplitSections[] = {
+    // Operators: their first 50 fields from 100 + 50·op, the Rate/Level envelope's and those after from 83000 + 20·op.
+    {kOpBase, kOps, kOpParamCount, {{50, 100, 50}, {kRestFields, 83000, 20}}},
     // Effect slots: the fields added once the 80 had run out, those added once the next 20 had too, those added once
     // the next 40 had, and those added once the next 20 had. The slots past the kFirstFxSlots the chain had at first
     // have every field in a range of their own.
@@ -1390,8 +1956,14 @@ constexpr SplitSection kSplitSections[] = {
      kFxParamCount,
      {{80, 1400, 80}, {20, 12000, 20}, {40, 25000, 40}, {20, 36000, 20}, {kRestFields, 36400, 40}}},
     {kFxBase + kFirstFxSlots * kFxParamCount, kFxSlots - kFirstFxSlots, kFxParamCount, {{kRestFields, 26000, 200}}},
-    // Freeform LFO shapes and shaper curves: the points past the 16 they had at first (33 for an LFO's).
-    {kShapeBase, kMaxSources, kShapeParamCount, {{100, 4000, 100}, {kRestFields, 15000, 100}}},
+    // The places added later: every field in a range of their own.
+    {kSourceBase + kFirstSources * kSourceParamCount, kMaxSources - kFirstSources, kSourceParamCount,
+     {{kRestFields, 58000, 100}}},
+    // Freeform LFO shapes and shaper curves: the points past the 16 they had at first (33 for an LFO's). The places
+    // added later have every field in a range of their own.
+    {kShapeBase, kFirstSources, kShapeParamCount, {{100, 4000, 100}, {kRestFields, 15000, 100}}},
+    {kShapeBase + kFirstSources * kShapeParamCount, kMaxSources - kFirstSources, kShapeParamCount,
+     {{kRestFields, 60000, 200}}},
     {kClipCurveBase, kFirstFxSlots, kShapeParamCount, {{49, 7000, 50}, {kRestFields, 17000, 200}}},
     {kClipCurveBase + kFirstFxSlots * kShapeParamCount, kFxSlots - kFirstFxSlots, kShapeParamCount,
      {{kRestFields, 30000, 200}}},
@@ -1421,8 +1993,11 @@ constexpr clap_id idOfIndex(int index) {
         const int later = field - ids::kFirstSlotsEnd; // among the later slots' fields
         if (later >= 0 && later < ids::kLaterSlotFields)
             return ids::kLaterSlotIdBase + static_cast<clap_id>(source) * ids::kLaterSlotIdStride + later;
-        return ids::kSourceIdBase + static_cast<clap_id>(source) * ids::kSourceIdStride +
-               static_cast<clap_id>(later < 0 ? field : field - ids::kLaterSlotFields);
+        const int at = later < 0 ? field : field - ids::kLaterSlotFields; // among the fields that aren't slots
+        if (at >= ids::kSourceFields)
+            return ids::kSourceRestIdBase + static_cast<clap_id>(source) * ids::kSourceRestIdStride +
+                   static_cast<clap_id>(at - ids::kSourceFields);
+        return ids::kSourceIdBase + static_cast<clap_id>(source) * ids::kSourceIdStride + static_cast<clap_id>(at);
     }
     for (const ids::Section &s : ids::kSections) {
         const int local = index - s.firstIndex;
@@ -1448,7 +2023,7 @@ constexpr int indexOfId(clap_id id) {
             start += std::min(r.fields, s.fields);
         }
     }
-    if (id >= ids::kSourceIdBase && id < ids::kSourceIdBase + kMaxSources * ids::kSourceIdStride) {
+    if (id >= ids::kSourceIdBase && id < ids::kSourceIdBase + kFirstSources * ids::kSourceIdStride) {
         const int source = static_cast<int>((id - ids::kSourceIdBase) / ids::kSourceIdStride);
         const int field = static_cast<int>((id - ids::kSourceIdBase) % ids::kSourceIdStride);
         if (field >= ids::kSourceFields)
@@ -1456,11 +2031,18 @@ constexpr int indexOfId(clap_id id) {
         return kSourceBase + source * kSourceParamCount +
                (field < ids::kFirstSlotsEnd ? field : field + ids::kLaterSlotFields);
     }
-    if (id >= ids::kLaterSlotIdBase && id < ids::kLaterSlotIdBase + kMaxSources * ids::kLaterSlotIdStride) {
+    if (id >= ids::kLaterSlotIdBase && id < ids::kLaterSlotIdBase + kFirstSources * ids::kLaterSlotIdStride) {
         const int source = static_cast<int>((id - ids::kLaterSlotIdBase) / ids::kLaterSlotIdStride);
         const int field = static_cast<int>((id - ids::kLaterSlotIdBase) % ids::kLaterSlotIdStride);
         return field < ids::kLaterSlotFields ? kSourceBase + source * kSourceParamCount + ids::kFirstSlotsEnd + field
                                              : -1;
+    }
+    if (id >= ids::kSourceRestIdBase && id < ids::kSourceRestIdBase + kFirstSources * ids::kSourceRestIdStride) {
+        const int source = static_cast<int>((id - ids::kSourceRestIdBase) / ids::kSourceRestIdStride);
+        const int field = static_cast<int>((id - ids::kSourceRestIdBase) % ids::kSourceRestIdStride);
+        return field < ids::kSourceRestFields ? kSourceBase + source * kSourceParamCount + ids::kLaterSlotFields +
+                                                    ids::kSourceFields + field
+                                              : -1;
     }
     for (const ids::Section &s : ids::kSections) {
         if (id < s.base || id >= s.base + static_cast<clap_id>(s.blocks) * s.stride)
@@ -1472,39 +2054,32 @@ constexpr int indexOfId(clap_id id) {
     return -1;
 }
 
-// Over the params from `from` to before `to`, which a static_assert takes a part at a time: all at once would take
-// the compiler more steps than it allows an expression.
-constexpr bool idsRoundTrip(int from, int to) {
-    for (const ids::Section &s : ids::kSections)
-        if (s.fields > static_cast<int>(s.stride))
-            return false;
-    for (const ids::SplitSection &s : ids::kSplitSections) {
-        int start = 0;
-        for (const ids::IdRange &r : s.ranges) {
-            if (r.stride == 0)
-                break;
-            if (std::clamp(s.fields - start, 0, r.fields) > static_cast<int>(r.stride))
-                return false;
-            start += std::min(r.fields, s.fields);
-        }
-        if (start < s.fields) // fields past the last range
-            return false;
-    }
-    for (int i = from; i < to && i < kParamCount; ++i)
-        if (indexOfId(idOfIndex(i)) != i)
-            return false;
-    return true;
-}
-// (MSVC allows an expression 1,048,576 steps, fewer than GCC, so the parts are small.)
-static_assert(kParamCount <= 8 * 3000);
-static_assert(idsRoundTrip(0, 3000), "param id layout overlaps");
-static_assert(idsRoundTrip(3000, 6000), "param id layout overlaps");
-static_assert(idsRoundTrip(6000, 9000), "param id layout overlaps");
-static_assert(idsRoundTrip(9000, 12000), "param id layout overlaps");
-static_assert(idsRoundTrip(12000, 15000), "param id layout overlaps");
-static_assert(idsRoundTrip(15000, 18000), "param id layout overlaps");
-static_assert(idsRoundTrip(18000, 21000), "param id layout overlaps");
-static_assert(idsRoundTrip(21000, 24000), "param id layout overlaps");
+// Whether every param's id leads back to it: checked in params.cpp, once, rather than in every file that includes this
+// one (it takes MSVC seconds).
+
+// The sequencer's ids.
+static_assert(idOfIndex(paramIndex(SeqParam::Enabled)) == 40000 && idOfIndex(paramIndex(SeqParam::Scale)) == 40012 &&
+                  idOfIndex(paramIndex(0, SeqPatternParam::Length)) == 40100 &&
+                  idOfIndex(paramIndex(kSeqPatterns - 1, SeqPatternParam::LoopEnd)) == 40132 &&
+                  idOfIndex(seqNoteIndex(0, 0, SeqNoteParam::Start)) == 41000 &&
+                  idOfIndex(seqNoteIndex(1, 0, SeqNoteParam::Start)) == 42280 &&
+                  idOfIndex(seqNoteIndex(kSeqPatterns - 1, kSeqNotes - 1, SeqNoteParam::Mute)) == 46116 &&
+                  kSeqNoteParamCount <= 10 && kSeqParamCount <= 100 &&
+                  idOfIndex(seqCurveCountIndex(0, SeqCurve::Bend)) == 47000 &&
+                  idOfIndex(seqCurveCountIndex(0, SeqCurve::ModWheel)) == 47200 &&
+                  idOfIndex(seqCurveIndex(kSeqPatterns - 1, SeqCurve::ModWheel, kSeqCurvePoints - 1, PointField::Curve)) ==
+                      48592 &&
+                  idOfIndex(seqCurveCountIndex(0, seqMacroCurve(0))) == 50000 &&
+                  idOfIndex(seqCurveCountIndex(1, seqMacroCurve(0))) == 51600 &&
+                  idOfIndex(seqCurveIndex(kSeqPatterns - 1, seqMacroCurve(kMacros - 1), kSeqCurvePoints - 1,
+                                          PointField::Curve)) == 56392 &&
+                  kSeqCurveParamCount <= 200 && static_cast<int>(SeqCurve::ModWheel) == 1 &&
+                  static_cast<int>(SeqCurve::Macro1) == 2 && idOfIndex(seqNoteBendCountIndex(0, 0)) == 64000 &&
+                  idOfIndex(seqNoteBendCountIndex(1, 0)) == 64000 + 32 * kSeqNotes &&
+                  idOfIndex(seqNoteBendIndex(kSeqPatterns - 1, kSeqNotes - 1, kSeqNoteBendPoints - 1,
+                                             PointField::Curve)) == 80376 &&
+                  kSeqNoteBendParamCount <= 32,
+              "sequencer param ids moved");
 // Projects store params by id: effect fields keep theirs as later ones come (the 80th was the last in the
 // first section),
 static_assert(idOfIndex(paramIndex(1, FxParam::ReverbType)) == 1400 + 80 + 79 &&
@@ -1534,7 +2109,7 @@ static_assert(idOfIndex(shapeFieldIndex(clipCurveCountIndex(1), 15, PointField::
 // The counts the layout comes from. Each one moves the fields laid out after it: OpParam's ShaperSends after its
 // Sends (kFilters), ShaperParam's Mods and Out (kFilters, kOps), the fields after the slots of sources, macros, the
 // note source and the mod wheel (kSlots), and blocks past the room their section has.
-static_assert(kOps == 6 && kMacros == 8 && kMaxSources == 16 && kSlots == 16 && kFirstSlots == 4 && kFilters == 2 &&
+static_assert(kOps == 6 && kMacros == 8 && kMaxSources == 32 && kFirstSources == 16 && kSlots == 16 && kFirstSlots == 4 && kFilters == 2 &&
                   kShapers == 2 && kFxSlots == 32 && kFirstFxSlots == 16 && kMaxShapePoints == 64 && kMaxNotePoints == 16 &&
                   kPartials == 64 && kFirstPartials == 32,
               "a count the param ids are laid out by changed: see Pinned ids");
@@ -1571,7 +2146,19 @@ static_assert(idOfIndex(paramIndex(0, OpParam::RetiredCoarse)) == 100 && idOfInd
                   idOfIndex(paramIndex(kOps - 1, OpParam::Ratio)) == 379 &&
                   idOfIndex(paramIndex(kOps - 1, OpParam::Pan)) == 380 &&
                   idOfIndex(paramIndex(0, OpParam::Sync)) == 131 &&
-                  idOfIndex(paramIndex(kOps - 1, OpParam::WarpAmount)) == 383 && kOpParamCount <= 50,
+                  idOfIndex(paramIndex(kOps - 1, OpParam::WarpAmount)) == 383 &&
+                  idOfIndex(paramIndex(0, OpParam::UnisonCurve)) == 134 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::UnisonBlend)) == 386 &&
+                  idOfIndex(paramIndex(0, OpParam::EnvMode)) == 137 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvDivision)) == 393 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvSlew)) == 394 &&
+                  idOfIndex(paramIndex(0, OpParam::KeyBreak)) == 145 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::KeyRightCurve)) == 399 &&
+                  idOfIndex(paramIndex(0, OpParam::EnvRate1)) == 83000 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvRateScale)) == 83108 &&
+                  idOfIndex(paramIndex(0, OpParam::EnvOut)) == 83009 &&
+                  idOfIndex(paramIndex(0, OpParam::RetiredEnvVel)) == 83010 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvAtten)) == 83111 && kOpParamCount - 50 <= 20,
               "operator param ids moved");
 static_assert(idOfIndex(matrixIndex(0, 0)) == 400 && idOfIndex(matrixIndex(kOps - 1, kOps - 1)) == 455,
               "matrix param ids moved");
@@ -1590,22 +2177,32 @@ static_assert(idOfIndex(paramIndex(0, ShaperParam::Enabled)) == 600 && idOfIndex
                   idOfIndex(shaperModIndex(0, 0)) == 608 && idOfIndex(paramIndex(0, ShaperParam::Out)) == 614 &&
                   idOfIndex(paramIndex(kShapers - 1, ShaperParam::Symmetric)) == 665 &&
                   idOfIndex(shaperShaperIndex(0, 0)) == 616 &&
-                  idOfIndex(shaperShaperIndex(kShapers - 1, kShapers - 1)) == 667,
+                  idOfIndex(shaperShaperIndex(kShapers - 1, kShapers - 1)) == 667 &&
+                  idOfIndex(paramIndex(0, ShaperParam::Stack)) == 618 &&
+                  idOfIndex(paramIndex(kShapers - 1, ShaperParam::Stack)) == 668,
               "shaper param ids moved");
 static_assert(idOfIndex(paramIndex(0, SourceParam::Type)) == 2800 &&
-                  idOfIndex(slotAmountIndex(kMaxSources - 1, kFirstSlots - 1)) == 3409 &&
+                  idOfIndex(slotAmountIndex(kFirstSources - 1, kFirstSlots - 1)) == 3409 &&
                   idOfIndex(paramIndex(0, SourceParam::Shape)) == 2810 &&
-                  idOfIndex(paramIndex(kMaxSources - 1, SourceParam::EnvBipolar)) == 3427 &&
+                  idOfIndex(paramIndex(kFirstSources - 1, SourceParam::EnvBipolar)) == 3427 &&
                   idOfIndex(paramIndex(0, SourceParam::Phase)) == 2828 &&
-                  idOfIndex(paramIndex(kMaxSources - 1, SourceParam::Phase)) == 3428 &&
+                  idOfIndex(paramIndex(kFirstSources - 1, SourceParam::Phase)) == 3428 &&
                   idOfIndex(paramIndex(0, SourceParam::Slew)) == 2829 &&
-                  idOfIndex(paramIndex(kMaxSources - 1, SourceParam::MidiInput)) == 3432 &&
+                  idOfIndex(paramIndex(kFirstSources - 1, SourceParam::MidiInput)) == 3432 &&
                   idOfIndex(paramIndex(0, SourceParam::Anchor)) == 2833 &&
-                  idOfIndex(paramIndex(kMaxSources - 1, SourceParam::Anchor)) == 3433 &&
-                  idOfIndex(paramIndex(0, SourceParam::FollowInput)) == 2834 &&
-                  idOfIndex(paramIndex(kMaxSources - 1, SourceParam::FollowLowCut)) == 3437 &&
+                  idOfIndex(paramIndex(kFirstSources - 1, SourceParam::Anchor)) == 3433 &&
+                  idOfIndex(paramIndex(0, SourceParam::CurveSustain)) == 2834 &&
+                  idOfIndex(paramIndex(kFirstSources - 1, SourceParam::LoopEnd)) == 3436 &&
+                  idOfIndex(paramIndex(0, SourceParam::CurveSlew)) == 2837 &&
+                  idOfIndex(paramIndex(kFirstSources - 1, SourceParam::CurveSlew)) == 3437 &&
+                  idOfIndex(paramIndex(0, SourceParam::Global)) == 2838 &&
+                  idOfIndex(paramIndex(0, SourceParam::FollowInput)) == 2839 &&
+                  idOfIndex(paramIndex(kFirstSources - 1, SourceParam::FollowInput)) == 3439 &&
+                  idOfIndex(paramIndex(0, SourceParam::FollowGain)) == 85000 &&
+                  idOfIndex(paramIndex(0, SourceParam::FollowLowCut)) == 85002 &&
+                  idOfIndex(paramIndex(kFirstSources - 1, SourceParam::FollowLowCut)) == 85302 &&
                   idOfIndex(slotTargetIndex(0, kFirstSlots)) == 6000 &&
-                  idOfIndex(slotAmountIndex(kMaxSources - 1, kSlots - 1)) == 6473,
+                  idOfIndex(slotAmountIndex(kFirstSources - 1, kSlots - 1)) == 6473,
               "source param ids moved");
 static_assert(idOfIndex(paramIndex(0, FxParam::Type)) == 1400 &&
                   idOfIndex(paramIndex(kFirstFxSlots - 1, FxParam::ReverbType)) == 2679 &&
@@ -1639,12 +2236,24 @@ static_assert(idOfIndex(paramIndex(0, FxParam::Type)) == 1400 &&
                   idOfIndex(paramIndex(0, FxParam::ChorusVoices)) == 36400 &&
                   idOfIndex(paramIndex(kFirstFxSlots - 1, FxParam::ChorusVoices)) == 37000 &&
                   idOfIndex(paramIndex(kFirstFxSlots, FxParam::ChorusRate)) == 26154 &&
-                  idOfIndex(paramIndex(kFxSlots - 1, FxParam::ChorusVoices)) == 29160,
+                  idOfIndex(paramIndex(kFxSlots - 1, FxParam::ChorusVoices)) == 29160 &&
+                  idOfIndex(paramIndex(0, FxParam::ShaperStack)) == 36401 &&
+                  idOfIndex(paramIndex(kFirstFxSlots - 1, FxParam::ShaperStack)) == 37001 &&
+                  idOfIndex(paramIndex(kFxSlots - 1, FxParam::ShaperStack)) == 29161 &&
+                  idOfIndex(paramIndex(0, FxParam::DisperserKeyTrack)) == 36405 &&
+                  idOfIndex(paramIndex(kFirstFxSlots - 1, FxParam::DisperserStretch)) == 37006 &&
+                  idOfIndex(paramIndex(kFirstFxSlots, FxParam::DisperserKeyTrack)) == 26165 &&
+                  idOfIndex(paramIndex(kFxSlots - 1, FxParam::DisperserStretch)) == 29166 &&
+                  idOfIndex(paramIndex(0, FxParam::ReverbLowCut)) == 36407 &&
+                  idOfIndex(paramIndex(0, FxParam::LoFiMix)) == 36419 &&
+                  idOfIndex(paramIndex(kFirstFxSlots - 1, FxParam::LoFiMix)) == 37019 &&
+                  idOfIndex(paramIndex(kFirstFxSlots, FxParam::ReverbLowCut)) == 26167 &&
+                  idOfIndex(paramIndex(kFxSlots - 1, FxParam::LoFiMix)) == 29179,
               "effect slot param ids moved");
 static_assert(idOfIndex(shapeCountIndex(0)) == 4000 &&
-                  idOfIndex(shapePointIndex(kMaxSources - 1, 32, PointField::Curve)) == 5599 &&
+                  idOfIndex(shapePointIndex(kFirstSources - 1, 32, PointField::Curve)) == 5599 &&
                   idOfIndex(shapePointIndex(0, 33, PointField::X)) == 15000 &&
-                  idOfIndex(shapePointIndex(kMaxSources - 1, kMaxShapePoints - 1, PointField::Curve)) == 16592,
+                  idOfIndex(shapePointIndex(kFirstSources - 1, kMaxShapePoints - 1, PointField::Curve)) == 16592,
               "freeform LFO shape param ids moved");
 static_assert(idOfIndex(clipCurveCountIndex(0)) == 7000 &&
                   idOfIndex(shapeFieldIndex(clipCurveCountIndex(kFirstFxSlots - 1), 15, PointField::Curve)) == 7798 &&
@@ -1656,8 +2265,18 @@ static_assert(idOfIndex(clipCurveCountIndex(0)) == 7000 &&
                                             PointField::Curve)) == 33192,
               "shaper effect curve param ids moved");
 static_assert(idOfIndex(slotBypassIndex(0, 0)) == 9000 &&
-                  idOfIndex(slotBypassIndex(kMaxSources - 1, kSlots - 1)) == 9315,
+                  idOfIndex(slotBypassIndex(kFirstSources - 1, kSlots - 1)) == 9315,
               "slot bypass param ids moved");
+static_assert(kOpSource == 44 && kAllSources == 50 && idOfIndex(slotTargetIndex(kOpSource, 0)) == 57000 &&
+                  idOfIndex(slotAmountIndex(kAllSources - 1, kSlots - 1)) == 57231 &&
+                  idOfIndex(paramIndex(kOps - 1, OpSourceParam::Bipolar)) == 57232 &&
+                  idOfIndex(slotBypassIndex(kOpSource, 0)) == 9560 &&
+                  idOfIndex(slotBypassIndex(kAllSources - 1, kSlots - 1)) == 9675 &&
+                  idOfIndex(slotAuxIndex(kOpSource, 0)) == 23120 &&
+                  idOfIndex(slotScaleIndex(kAllSources - 1, kSlots - 1)) == 23351 &&
+                  idOfIndex(slotCurveIndex(kAllSources - 1, kSlots - 1)) == 24675 &&
+                  idOfIndex(slotAuxDepthIndex(kAllSources - 1, kSlots - 1)) == 49675,
+              "the operators' source param ids moved");
 static_assert(idOfIndex(slotBypassIndex(kMaxSources, 0)) == 9320 &&
                   idOfIndex(slotBypassIndex(kNoteSource, 0)) == 9480 &&
                   idOfIndex(slotBypassIndex(kWheelSource, 0)) == 9500 &&
@@ -1697,6 +2316,41 @@ static_assert(idOfIndex(slotCurveIndex(0, 0)) == 24000 && idOfIndex(slotCurveInd
                   idOfIndex(slotCurveIndex(kVelocitySource, kSlots - 1)) == 24535 &&
                   idOfIndex(slotCurveIndex(kBendSource, kSlots - 1)) == 24555,
               "slot curve param ids moved");
+static_assert(idOfIndex(slotAuxDepthIndex(0, 0)) == 49000 && idOfIndex(slotAuxDepthIndex(0, kSlots - 1)) == 49015 &&
+                  idOfIndex(slotAuxDepthIndex(kBendSource, kSlots - 1)) == 49555,
+              "slot aux depth param ids moved");
+// The places past the first kFirstSources: their fields and shapes in ranges of their own, their bypasses after the
+// strip sources', and their auxes, curves and aux depths after the operators', by their stored numbers.
+static_assert(idOfIndex(paramIndex(kFirstSources, SourceParam::Type)) == 58000 &&
+                  idOfIndex(slotAmountIndex(kFirstSources, kSlots - 1)) == 58033 &&
+                  idOfIndex(paramIndex(kMaxSources - 1, SourceParam::Anchor)) == 59557 &&
+                  idOfIndex(paramIndex(kFirstSources, SourceParam::CurveSustain)) == 58058 &&
+                  idOfIndex(paramIndex(kMaxSources - 1, SourceParam::LoopEnd)) == 59560 &&
+                  idOfIndex(paramIndex(kMaxSources - 1, SourceParam::CurveSlew)) == 59561 &&
+                  idOfIndex(paramIndex(kFirstSources, SourceParam::FollowInput)) == 58063 &&
+                  idOfIndex(paramIndex(kMaxSources - 1, SourceParam::FollowLowCut)) == 59566 &&
+                  kSourceParamCount <= 100 && idOfIndex(shapeCountIndex(kFirstSources)) == 60000 &&
+                  idOfIndex(shapePointIndex(kMaxSources - 1, kMaxShapePoints - 1, PointField::Curve)) == 63192 &&
+                  kShapeParamCount <= 200 && idOfIndex(slotBypassIndex(kFirstSources, 0)) == 9680 &&
+                  idOfIndex(slotBypassIndex(kMaxSources - 1, kSlots - 1)) == 9995 &&
+                  idOfIndex(slotAuxIndex(kMaxSources, 0)) == 22640 &&
+                  idOfIndex(slotAuxIndex(kFirstSources, 0)) == 23360 &&
+                  idOfIndex(slotScaleIndex(kMaxSources - 1, kSlots - 1)) == 23991 &&
+                  idOfIndex(slotCurveIndex(kMaxSources, 0)) == 24320 &&
+                  idOfIndex(slotCurveIndex(kFirstSources, 0)) == 24680 &&
+                  idOfIndex(slotCurveIndex(kMaxSources - 1, kSlots - 1)) == 24995 &&
+                  idOfIndex(slotAuxDepthIndex(kMaxSources, 0)) == 49320 &&
+                  idOfIndex(slotAuxDepthIndex(kFirstSources, 0)) == 49680 &&
+                  idOfIndex(slotAuxDepthIndex(kMaxSources - 1, kSlots - 1)) == 49995,
+              "the later places' param ids moved");
+static_assert(idOfIndex(opEnvShapeIndex(0)) == 81000 &&
+                  idOfIndex(shapeFieldIndex(opEnvShapeIndex(kOps - 1), kMaxShapePoints - 1, PointField::Curve)) == 82192,
+              "the operators' drawn envelopes' param ids moved");
+static_assert(idOfIndex(paramIndex(TuningParam::Degrees)) == 84000 &&
+                  idOfIndex(paramIndex(TuningParam::MapOctave)) == 84011 && idOfIndex(tuningDegreeIndex(0)) == 84012 &&
+                  idOfIndex(tuningMapIndex(0)) == 84140 && idOfIndex(tuningMapIndex(kMaxMapKeys - 1)) == 84267 &&
+                  kTuningParamCount == 268,
+              "the tuning's param ids moved");
 static_assert(idOfIndex(routeModeIndex(0, 0)) == 700 && idOfIndex(routeModeIndex(1, 0)) == 710 &&
                   idOfIndex(routeModeIndex(kRouteSources - 1, kOps - 1)) == 795,
               "route mode param ids moved");
@@ -1729,13 +2383,37 @@ static_assert(numberedInOrder({OpSync::Off, OpSync::Note, OpSync::Count}), "OpSy
 static_assert(numberedInOrder({OpWarp::Off, OpWarp::Bend, OpWarp::Squeeze, OpWarp::Pulse, OpWarp::Steps,
                                OpWarp::Sync, OpWarp::Count}),
               "OpWarp is stored by number: only append");
+static_assert(numberedInOrder({UniCurve::Linear, UniCurve::Center, UniCurve::Supersaw, UniCurve::Random,
+                               UniCurve::Count}),
+              "UniCurve is stored by number: only append");
+static_assert(numberedInOrder({UniPan::Ramp, UniPan::Alternate, UniPan::Random, UniPan::Count}),
+              "UniPan is stored by number: only append");
+static_assert(numberedInOrder({SeqPlay::Host, SeqPlay::Key, SeqPlay::Latch, SeqPlay::Count}),
+              "SeqPlay is stored by number: only append");
+static_assert(numberedInOrder({SeqRate::Quarter, SeqRate::EighthDotted, SeqRate::Eighth, SeqRate::SixteenthDotted,
+                               SeqRate::EighthTriplet, SeqRate::Sixteenth, SeqRate::SixteenthTriplet,
+                               SeqRate::ThirtySecond, SeqRate::Count}),
+              "SeqRate is stored by number: only append");
+static_assert(numberedInOrder({SeqOrder::Forward, SeqOrder::Reverse, SeqOrder::PingPong, SeqOrder::Random,
+                               SeqOrder::Count}),
+              "SeqOrder is stored by number: only append");
+static_assert(numberedInOrder({SeqScale::Chromatic, SeqScale::Major, SeqScale::Minor, SeqScale::Dorian,
+                               SeqScale::Phrygian, SeqScale::Lydian, SeqScale::Mixolydian, SeqScale::HarmonicMinor,
+                               SeqScale::MelodicMinor, SeqScale::PentatonicMajor, SeqScale::PentatonicMinor,
+                               SeqScale::Blues, SeqScale::Count}),
+              "SeqScale is stored by number: only append");
 static_assert(numberedInOrder({FilterType::LowPass, FilterType::HighPass, FilterType::BandPass, FilterType::Notch,
-                               FilterType::Comb, FilterType::Count}),
+                               FilterType::Comb, FilterType::Ladder, FilterType::Diode, FilterType::SallenKeyLow,
+                               FilterType::SallenKeyHigh, FilterType::Formant, FilterType::Morph,
+                               FilterType::LadderHigh, FilterType::LadderBand, FilterType::Count}),
               "FilterType is stored by number: only append");
+static_assert(numberedInOrder({MorphMode::Band, MorphMode::Notch, MorphMode::Count}),
+              "MorphMode is stored by number: only append");
 static_assert(numberedInOrder({FxType::None, FxType::Shaper, FxType::Delay, FxType::Eq, FxType::ParamEq,
                                FxType::Filter, FxType::Compressor, FxType::MultiComp, FxType::Reverb, FxType::Phaser,
                                FxType::Flanger, FxType::FreqShifter, FxType::Disperser, FxType::Widener,
-                               FxType::MultiDyn, FxType::Amp, FxType::Utility, FxType::Chorus, FxType::Count}),
+                               FxType::MultiDyn, FxType::Amp, FxType::Utility, FxType::Chorus, FxType::LoFi,
+                               FxType::Count}),
               "FxType is stored by number: only append");
 static_assert(numberedInOrder({AmpModel::Clean, AmpModel::Blues, AmpModel::Crunch, AmpModel::Lead, AmpModel::Heavy,
                                AmpModel::Bass, AmpModel::Fuzz, AmpModel::Count}),
@@ -1763,7 +2441,8 @@ static_assert(numberedInOrder({LfoShape::Sine, LfoShape::Triangle, LfoShape::Saw
                                LfoShape::Custom, LfoShape::Count}),
               "LfoShape is stored by number: only append");
 static_assert(numberedInOrder({ClipMode::Hard, ClipMode::Soft, ClipMode::Asymmetric, ClipMode::Cubic, ClipMode::Gentle,
-                               ClipMode::SineFold, ClipMode::Fold, ClipMode::Custom, ClipMode::Count}),
+                               ClipMode::SineFold, ClipMode::Fold, ClipMode::Custom, ClipMode::Stack,
+                               ClipMode::Count}),
               "ClipMode is stored by number: only append");
 static_assert(numberedInOrder({PeqType::Peak, PeqType::LowShelf, PeqType::HighShelf, PeqType::LowCut, PeqType::HighCut,
                                PeqType::Notch, PeqType::Count}),
@@ -1774,6 +2453,12 @@ static_assert(numberedInOrder({ReverbType::Hall, ReverbType::Room, ReverbType::P
 static_assert(numberedInOrder({RouteMode::Phase, RouteMode::LinearFm, RouteMode::ExpFm, RouteMode::Ring,
                                RouteMode::Count}),
               "RouteMode is stored by number: only append");
+static_assert(numberedInOrder({OpEnvMode::Adsr, OpEnvMode::Curve, OpEnvMode::Rates, OpEnvMode::Count}),
+              "OpEnvMode is stored by number: only append");
+static_assert(numberedInOrder({KeyCurve::Linear, KeyCurve::Exp, KeyCurve::Count}),
+              "KeyCurve is stored by number: only append");
+static_assert(numberedInOrder({FeedbackMode::Smooth, FeedbackMode::Dx7, FeedbackMode::Count}),
+              "FeedbackMode is stored by number: only append");
 
 // The highest id in use; sections aren't in id order.
 constexpr clap_id maxParamId() {
@@ -1792,9 +2477,9 @@ constexpr clap_id maxParamId() {
             start += r.fields;
         }
     }
-    highest = std::max(highest, ids::kSourceIdBase + (kMaxSources - 1) * ids::kSourceIdStride + ids::kSourceFields - 1);
+    highest = std::max(highest, ids::kSourceIdBase + (kFirstSources - 1) * ids::kSourceIdStride + ids::kSourceFields - 1);
     return std::max(highest,
-                    ids::kLaterSlotIdBase + (kMaxSources - 1) * ids::kLaterSlotIdStride + ids::kLaterSlotFields - 1);
+                    ids::kLaterSlotIdBase + (kFirstSources - 1) * ids::kLaterSlotIdStride + ids::kLaterSlotFields - 1);
 }
 constexpr clap_id kMaxParamId = maxParamId();
 
@@ -1816,6 +2501,10 @@ inline double timeFromNorm(double x) { return kMinTime * std::pow(kMaxTime / kMi
 inline double normFromTime(double seconds) { return std::log(seconds / kMinTime) / std::log(kMaxTime / kMinTime); }
 // Where kMaxEnvTime sits on that curve: the top of the envelopes' attack, hold, decay and release.
 inline const double kMaxEnvNorm = normFromTime(kMaxEnvTime);
+// A drawn envelope's and a Curve's Slew, Off up to a second (a drawn envelope done, what it still puts out runs down
+// within its slew's time, its voice running on until then).
+constexpr double kMaxSlewTime = 1.0;
+inline const double kMaxSlewNorm = normFromTime(kMaxSlewTime);
 // The longest glide, on the same curve; a state or preset with a longer one loads it as this.
 constexpr double kMaxGlideTime = 6.0;
 inline const double kMaxGlideNorm = normFromTime(kMaxGlideTime);
@@ -1838,10 +2527,9 @@ inline double normFromRate(double hz) { return std::log(hz / kMinRate) / std::lo
 inline double sweepRateHz(double norm) { return norm <= 0.0 ? 0.0 : rateFromNorm(norm); }
 inline double cutoffFromNorm(double x) { return kMinCutoff * std::pow(kMaxCutoff / kMinCutoff, x); }
 inline double normFromCutoff(double hz) { return std::log(hz / kMinCutoff) / std::log(kMaxCutoff / kMinCutoff); }
-// The utility's Mono Bass knob: off at its bottom, else on the cutoff curve, up to kMaxUtilityMonoBass.
-inline double utilityMonoBassHz(double norm) { return norm <= 0.0 ? 0.0 : cutoffFromNorm(norm); }
-// A Follower's Low Cut, likewise: off at its bottom, else on the cutoff curve, up to kMaxFollowLowCut.
-inline double followLowCutHz(double norm) { return norm <= 0.0 ? 0.0 : cutoffFromNorm(norm); }
+// A cutoff that can be Off (ParamKind::CutoffOrOff: the utility's Mono Bass, the reverb's Low Cut, the compressor's
+// Detector HP): off (0) at its bottom, else on the cutoff curve.
+inline double cutoffOrOffHz(double norm) { return norm <= 0.0 ? 0.0 : cutoffFromNorm(norm); }
 // A split's crossovers in Hz from its Low and High params, High kept a third of an octave above Low, as the three-band
 // dynamics' are.
 inline std::array<double, 2> splitCrossovers(double lowNorm, double highNorm) {
@@ -1851,6 +2539,33 @@ inline std::array<double, 2> splitCrossovers(double lowNorm, double highNorm) {
 // Pitches in semitones (MIDI numbering, 69 is A4 at 440 Hz) and frequencies.
 inline double pitchOfHz(double hz) { return 69.0 + 12.0 * std::log2(hz / 440.0); }
 inline double hzOfPitch(double pitch) { return 440.0 * std::exp2((pitch - 69.0) / 12.0); }
+// Keyboard level scaling (see OpParam::KeyBreak): an operator's level moves by a side's depth (dB) an octave from the
+// breakpoint, evenly in dB on the way there; past that, a Linear side adds its depth again every octave, an Exp one
+// doubles all it has moved every octave (2, 4, 8 times the depth two, three and four octaves out), as the DX7's
+// exponential curves do. Held within kKeyScaleFloorDb..kKeyScaleCeilingDb, so a boosted modulator can't run away and a
+// cut one ends silent. The note is the key a voice plays (gliding with it) transposed by the global Pitch as set, not
+// the bend.
+constexpr double kMaxKeyDepthDb = 24.0;
+constexpr double kKeyScaleCeilingDb = 24.0;
+constexpr double kKeyScaleFloorDb = -96.0;
+constexpr double kDefaultKeyBreak = 60.0; // C4
+// How many times its depth a side moves the level at `key`, before the floor and ceiling hold it.
+inline double keyScaleFactor(double key, double breakpoint, double curve) {
+    const double octaves = std::min(std::abs(key - breakpoint) / 12.0, 16.0);
+    const bool exp = roundFast(curve) == static_cast<long>(KeyCurve::Exp);
+    return exp && octaves > 1.0 ? std::exp2(octaves - 1.0) : octaves;
+}
+inline double keyScaleDb(double key, double breakpoint, double leftDepth, double rightDepth, double leftCurve,
+                         double rightCurve) {
+    const bool left = key < breakpoint;
+    const double depth = left ? leftDepth : rightDepth;
+    if (depth == 0.0 || !std::isfinite(key) || !std::isfinite(breakpoint))
+        return 0.0;
+    const double db = depth * keyScaleFactor(key, breakpoint, left ? leftCurve : rightCurve);
+    return std::clamp(db, kKeyScaleFloorDb, kKeyScaleCeilingDb);
+}
+// The gain that is: exactly 1 when nothing scales it, so a patch without keyboard scaling plays as it did.
+inline double keyScaleGain(double db) { return db == 0.0 ? 1.0 : std::pow(10.0, db / 20.0); }
 // The top of the note source's range: the pitch at the cutoff knobs' top, 20 kHz, D#10 +8, past G9, the highest
 // MIDI note (C-1, the lowest, is its bottom).
 inline const double kMaxNotePitch = pitchOfHz(kMaxCutoff);
@@ -1887,7 +2602,7 @@ inline double normFromFixedFreq(double hz) {
            std::log(kMaxFixedFreq / kMinFixedFreq);
 }
 inline double fixedMult(double value) {
-    return kFixedMults[std::clamp(static_cast<int>(std::lround(value)), 0, kFixedMultCount - 1)];
+    return kFixedMults[std::clamp(static_cast<int>(roundFast(value)), 0, kFixedMultCount - 1)];
 }
 inline double fixedHz(double freqNorm, double mult) { return fixedFreqFromNorm(freqNorm) * fixedMult(mult); }
 // The operator whose Fixed switch the param is, or -1.
@@ -1904,9 +2619,13 @@ inline int opOfField(int index, OpParam field) {
             return op;
     return -1;
 }
+// Whether the param is one of an operator's keyboard scaling curves (OpParam::KeyLeftCurve or KeyRightCurve).
+inline bool isKeyCurveParam(int index) {
+    return opOfField(index, OpParam::KeyLeftCurve) >= 0 || opOfField(index, OpParam::KeyRightCurve) >= 0;
+}
 // The old Coarse was stepped 0..32, 0 standing for a ratio of 0.5; states before Ratio load through it.
 inline double coarseRatio(double coarse) {
-    const long c = std::lround(coarse);
+    const long c = roundFast(coarse);
     return c <= 0 ? 0.5 : static_cast<double>(c);
 }
 
@@ -1925,19 +2644,26 @@ inline double normFromRatio(double ratio) {
     return std::clamp(std::log(std::max(ratio, 1e-9) / kMinRatio) / std::log(kMaxRatio / kMinRatio), 0.0, 1.0);
 }
 // The ratio as the editor shows and sets it: in hundredths, 50 to 6400.
-inline long ratioHundredths(double norm) { return std::clamp(std::lround(ratioFromNorm(norm) * 100.0), 50L, 6400L); }
+inline long ratioHundredths(double norm) { return std::clamp(roundFast(ratioFromNorm(norm) * 100.0), 50L, 6400L); }
 
-// Note values for tempo sync, from 4/1 dotted down to a 1/64 triplet, slowest
-// first. Stored in projects by number.
+// Note values for tempo sync, from 4/1 dotted (0) down to a 1/64 triplet (kDivisions - 1), slowest first. Stored in
+// projects by number. The sources' synced rates also reach two slower ones, 8/1 (eight bars, kSlowestDivision) and
+// 8/1T, numbered -2 and -1 so that the numbers stored before them keep their note values; the effects' start at 0.
 constexpr int kDivisions = 27;
+constexpr int kSlowestDivision = -2;
+// Before state version 13, the sources' Division reached from 0 up only, so a modulation's depth on it loads scaled
+// (see readParams()).
+constexpr double kRetiredSourceDivisionSteps = kDivisions - 1.0;
+constexpr double kSourceDivisionSteps = kDivisions - 1.0 - kSlowestDivision;
 // Length of a division in quarter notes: each power of two comes dotted, straight and as a triplet.
 inline double divisionBeats(int division) {
     constexpr double kFactors[] = {1.5, 1.0, 2.0 / 3.0};
-    division = division < 0 ? 0 : (division >= kDivisions ? kDivisions - 1 : division);
-    return 16.0 / static_cast<double>(1 << (division / 3)) * kFactors[division % 3];
+    division = division < kSlowestDivision ? kSlowestDivision : (division >= kDivisions ? kDivisions - 1 : division);
+    const int from8 = division + 3; // from 8/1 dotted, which is -3
+    return 32.0 / static_cast<double>(1 << (from8 / 3)) * kFactors[from8 % 3];
 }
 inline double divisionSeconds(double division, double tempo) {
-    return divisionBeats(static_cast<int>(std::lround(division))) * 60.0 / tempo;
+    return divisionBeats(static_cast<int>(roundFast(division))) * 60.0 / tempo;
 }
 // How fast the phaser, flanger or chorus (`type`) in `slot` sweeps (Hz): at its Rate, or, a phaser or flanger
 // synced, a cycle per note value at `tempo` BPM. `get(index)` returns a param value.
@@ -1998,7 +2724,7 @@ FxOrder fxOrder(const Get &get) {
     int n = 0;
     for (int position = 0; position < kFxSlots; ++position) {
         const double value = get(fxPositionIndex(position));
-        const long slot = std::isfinite(value) ? std::lround(value) : -1;
+        const long slot = std::isfinite(value) ? roundFast(value) : -1;
         if (slot >= 0 && slot < kFxSlots && !taken[slot]) {
             taken[slot] = true;
             order[n++] = static_cast<int>(slot);
@@ -2085,8 +2811,71 @@ inline double shapeBend(double t, double curve) {
     const double a = 8.0 * curve;
     return std::expm1(a * t) / std::expm1(a);
 }
+// A point of a sequencer curve (see SeqCurveParam), and where a curve of `count` points, `point(i)` its i-th, stands at
+// `step` of a pattern `period` steps long: between two points the segment bent by the first's curve, and from the last
+// point on round the pattern's end to the first, bent by the last's. Points past the pattern's end (a pattern made
+// shorter leaves them) are left out. NaN for a curve without points, which does nothing.
+struct SeqCurvePoint {
+    double x, y, curve;
+};
+template <class PointAt> double seqCurveAt(int count, const PointAt &point, double step, double period) {
+    while (count > 0 && point(count - 1).x > period)
+        --count;
+    if (count <= 0)
+        return std::numeric_limits<double>::quiet_NaN();
+    const SeqCurvePoint first = point(0), last = point(count - 1);
+    auto round = [&](double at) { // `at` steps along, counted on past the pattern's end
+        const double span = first.x + period - last.x;
+        if (span <= 1e-9) // a last point at the pattern's end over a first at its start: it counts, not the first
+            return last.y;
+        return last.y + (first.y - last.y) * shapeBend(std::clamp((at - last.x) / span, 0.0, 1.0), last.curve);
+    };
+    if (step < first.x)
+        return round(step + period);
+    SeqCurvePoint a = first;
+    for (int i = 1; i < count; ++i) {
+        const SeqCurvePoint b = point(i);
+        if (step < b.x) {
+            const double span = b.x - a.x;
+            const double t = span > 1e-9 ? (step - a.x) / span : 1.0;
+            return a.y + (b.y - a.y) * shapeBend(t, a.curve);
+        }
+        a = b;
+    }
+    return round(step);
+}
+// The points a pattern's curve has, as stored (0 to kSeqCurvePoints). `get(index)` returns a param value.
+template <class Get> int seqCurvePointCount(const Get &get, int pattern, SeqCurve curve) {
+    const double n = get(seqCurveCountIndex(pattern, curve));
+    return std::isfinite(n) ? std::clamp(static_cast<int>(roundFast(n)), 0, kSeqCurvePoints) : 0;
+}
+// Where a note's bend of `count` points, `point(i)` its i-th, stands `step` steps into the note, in semitones: between
+// two points the segment bent by the first's curve, before the first point at its value and after the last at its.
+// 0 without points.
+template <class PointAt> double seqNoteBendAt(int count, const PointAt &point, double step) {
+    if (count <= 0)
+        return 0.0;
+    SeqCurvePoint a = point(0);
+    if (step <= a.x)
+        return a.y;
+    for (int i = 1; i < count; ++i) {
+        const SeqCurvePoint b = point(i);
+        if (step < b.x) {
+            const double span = b.x - a.x;
+            const double t = span > 1e-9 ? (step - a.x) / span : 1.0;
+            return a.y + (b.y - a.y) * shapeBend(t, a.curve);
+        }
+        a = b;
+    }
+    return a.y;
+}
+// The points a note's bend has, as stored (0 to kSeqNoteBendPoints). `get(index)` returns a param value.
+template <class Get> int seqNoteBendPointCount(const Get &get, int pattern, int note) {
+    const double n = get(seqNoteBendCountIndex(pattern, note));
+    return std::isfinite(n) ? std::clamp(static_cast<int>(roundFast(n)), 0, kSeqNoteBendPoints) : 0;
+}
 inline int shapePointCount(double value, int most = kMaxShapePoints) { // the note curve's: kMaxNotePoints
-    const long n = std::lround(value);
+    const long n = roundFast(value);
     return static_cast<int>(n < 2 ? 2 : (n > most ? most : n));
 }
 // The shape's value (-1..1) at `phase` (0..1). `get(index)` returns a param
@@ -2326,7 +3115,7 @@ enum class ParamKind {
     Time,
     Ratio,
     Cents,          // bipolar
-    CentsAmount,    // unipolar
+    UnisonDetune,   // 0..1 on a square curve, shown in cents; see unisonDetuneCents()
     Semitones,      // stepped
     Transpose,      // bipolar semitones: continuous for modulation, but the editor sets whole ones
     SemitoneOffset, // continuous, bipolar
@@ -2376,10 +3165,26 @@ enum class ParamKind {
     AmpDial,      // 0..1, shown as 0.0 to 10.0, as an amp's knobs are numbered
     AmpDistance,  // 0..1 on a log curve, shown in cm or m; see ampDistanceCm()
     Fader,        // 0..1, a gain from silence to +12 dB, shown in dB down to -inf dB; see utilityGain()
-    CutoffOrOff,  // like Cutoff, but 0 is Off; see utilityMonoBassHz()
+    CutoffOrOff,  // like Cutoff, but 0 is Off; see cutoffOrOffHz()
     OpWarp,       // stepped: how an operator reads its wave's cycle (see OpWarp)
+    UniCurve,     // stepped: how an operator's unison copies spread in pitch (see UniCurve)
+    UniPan,       // stepped: where they sit across the stereo field (see UniPan)
+    MorphMode,    // stepped: what a Morph filter passes through (see MorphMode)
+    SeqPattern,   // stepped: the sequencer's pattern playing, A to D
+    SeqPlay,      // stepped: when the sequencer plays (see SeqPlay)
+    SeqRate,      // stepped: how long its step is (see SeqRate)
+    SeqOrder,     // stepped: which way its steps run (see SeqOrder)
+    SeqBars,      // stepped: a pattern's length in bars, set in the editor and hidden from hosts
+    KeyDepth,     // bipolar dB: a keyboard scaling depth, an octave from the breakpoint (see keyScaleDb())
+    KeyCurve,     // stepped: a keyboard scaling side's curve (see KeyCurve)
+    FeedbackMode, // stepped: how an operator's feedback hears it (see FeedbackMode)
+    OpEnvMode,    // stepped: what an operator's envelope is (see OpEnvMode)
+    Dx7Value,     // a Rate/Level envelope's rate, level or Rate Scaling, shown as a whole number
+    Dx7Level,     // the DX7's scaled output level (0-127), shown as its output level (0-99)
     FollowInput,  // stepped: what a Follower source follows (see FollowInput)
 };
+// The name of a feedback's mode (see FeedbackMode).
+std::string feedbackModeName(FeedbackMode mode);
 // A port's name: "In", "FX 3", "Split 1 Low"; "None" for -1.
 std::string fxPortName(int port);
 
@@ -2411,6 +3216,11 @@ int hostParamCount();
 int hostParamIndex(int hostIndex);
 // Whether hosts are given param `index`. A value a host sends for one it isn't given is still taken.
 bool hostListed(int index);
+// The macro whose number names param `index` among those hosts are given ("Macro 2", "Macro 2 Amount 3"), or -1.
+int hostNamedMacro(int index);
+// Param `index`'s name as hosts see it: a macro given a name in the editor (`macroNames`, empty for none) names its
+// params hosts are given by that name in place of its number ("Bite", "Bite Amount 3").
+std::string hostParamName(int index, const std::array<std::string, kMacros> &macroNames);
 
 bool isStepped(ParamKind kind);
 // Dragged and scrolled in whole steps in the editor: the stepped kinds, the operators' pitch and the notes.
@@ -2420,7 +3230,9 @@ inline bool snapsToSteps(ParamKind kind) {
 // Displayed and modulated around the middle of the range rather than from the minimum.
 bool isBipolar(ParamKind kind);
 // A stepped param that modulation still drives, a step at a time (its value rounded): an LFO's synced rate.
-constexpr bool modulatedInSteps(int index) { return sourceFieldOf(index) == SourceParam::Division; }
+constexpr bool modulatedInSteps(int index) {
+    return sourceFieldOf(index) == SourceParam::Division || index == paramIndex(SeqParam::Pattern);
+}
 // Continuous params are the ones LFOs, envelopes and host modulators can drive, and those modulatedInSteps(); not the
 // retired ones (see isRetired()), which do nothing. And the macros' knobs (see isMacroKnob()).
 bool isRetired(int index);
@@ -2429,6 +3241,9 @@ bool isRetired(int index);
 constexpr bool isPlayed(int index) {
     return index == paramIndex(GlobalParam::ModWheel) || index == paramIndex(GlobalParam::PitchBend);
 }
+// Continuous, but a setting rather than part of the sound: Bend Range, how far the pitch bend reaches. Neither the
+// sources nor a host's modulation move it (a host still automates it).
+constexpr bool isNeverModulated(int index) { return index == paramIndex(GlobalParam::BendRange); }
 // A macro's knob (MacroParam::Value), which the other sources can modulate too: the LFOs, envelopes and the rest, the
 // mod wheel and the other macros (as long as no loop forms, see macroReaches()). It is past kModulatedCount: what the
 // sources add to it moves what the macro modulates (see MacroGraph), not a param the voices or the effects read.
@@ -2437,8 +3252,8 @@ constexpr bool isMacroKnob(int index) {
     return macro >= 0 && index == paramIndex(macro, MacroParam::Value);
 }
 inline bool isModTarget(int index) {
-    return isMacroKnob(index) ||
-           (index >= 0 && index < kMacroBase && !isRetired(index) &&
+    return isMacroKnob(index) || isSeqFeel(index) ||
+           (index >= 0 && index < kMacroBase && !isRetired(index) && !isNeverModulated(index) &&
             (!isStepped(paramTable()[index].kind) || modulatedInSteps(index)) &&
             paramTable()[index].kind != ParamKind::ShapePoint);
 }
@@ -2447,7 +3262,7 @@ inline double slotTargetValue(int index) { return index < 0 ? 0.0 : idOfIndex(in
 inline int slotTarget(double value) {
     if (value < 0.5) // rounds to 0, none: most slots, which the voices look over every block
         return -1;
-    const long id = std::lround(value) - 1;
+    const long id = roundFast(value) - 1;
     const int index = id < 0 ? -1 : indexOfId(static_cast<clap_id>(id));
     return isModTarget(index) ? index : -1;
 }
@@ -2562,7 +3377,7 @@ void runMacroGraph(const MacroGraph &g, const Get &get, MacroKnobs &knobs, const
                 const double out = runsPerVoice(aux) ? voiceAux(aux) : knob(aux);
                 if (out < 0.0)
                     continue;
-                scale *= out;
+                scale *= auxScale(get(slotAuxDepthIndex(link.source, link.slot)), out);
             }
             const bool bipolar = sourceBipolar(get, link.source);
             const double offset = slotCurveValue(knob(link.source) - (bipolar ? 0.5 : 0.0),
@@ -2573,13 +3388,6 @@ void runMacroGraph(const MacroGraph &g, const Get &get, MacroKnobs &knobs, const
         }
         knobs[m] = std::clamp(value, 0.0, 1.0);
     }
-}
-// The knobs as every voice shares them: as set, with the macros' and the mod wheel's links on them.
-template <class Get>
-MacroKnobs sharedMacroKnobs(const Get &get, const MacroGraph &g) {
-    MacroKnobs knobs = macroKnobsSet(get);
-    runMacroGraph(g, get, knobs, nullptr, [](int) { return -1.0; }, [](int, int, double) {});
-    return knobs;
 }
 
 // Whether macro `from`'s knob reaches macro `to`'s through the macros' slots on one another's knobs, bypassed or not
@@ -2602,7 +3410,7 @@ bool macroReaches(const Get &get, int from, int to) {
 
 // What the macros and the mod wheel add to their targets, the same for every voice and the effects, notes playing or
 // not: calls `add(target, offset, source, slot)` for each slot in use, the offset in plain units, with the knobs as
-// `knobs` has them (see sharedMacroKnobs()). `get(index)` returns a param value. A slot whose aux runs per voice (an
+// `knobs` has them (see runMacroGraph()). `get(index)` returns a param value. A slot whose aux runs per voice (an
 // LFO, say) is left to the voices, which add it with their aux's value (see Synth::renderBlock()); one scaled by a
 // macro or the mod wheel takes that knob's value here. The slots on the macros' knobs are the graph's (see
 // runMacroGraph()), not listed here.
@@ -2617,12 +3425,15 @@ void forEachMacroMod(const Get &get, const MacroKnobs &knobs, const Add &add) {
         for (int slot = 0; slot < kSlots; ++slot) {
             const int target = slotTarget(get(slotTargetIndex(source, slot)));
             const double amount = get(slotAmountIndex(source, slot));
-            if (target < 0 || target >= kModulatedCount || amount == 0.0 || get(slotBypassIndex(source, slot)) >= 0.5)
+            if (target < 0 || (target >= kModulatedCount && !isSeqFeel(target)) || amount == 0.0 ||
+                get(slotBypassIndex(source, slot)) >= 0.5)
                 continue;
             const int aux = slotAux(get, source, slot);
             if (aux >= 0 && runsPerVoice(aux))
                 continue;
-            const double scale = get(slotScaleIndex(source, slot)) * (aux >= 0 ? knobs[knobOf(aux)] : 1.0);
+            const double scale =
+                get(slotScaleIndex(source, slot)) *
+                (aux >= 0 ? auxScale(get(slotAuxDepthIndex(source, slot)), knobs[knobOf(aux)]) : 1.0);
             add(target,
                 slotCurveValue(knob, get(slotCurveIndex(source, slot)), bipolar) * amount * scale *
                     (paramTable()[target].max - paramTable()[target].min),
@@ -2633,9 +3444,52 @@ void forEachMacroMod(const Get &get, const MacroKnobs &knobs, const Add &add) {
 
 // Whether param `index` does anything with the current settings: an effect
 // slot's fields only count while the slot holds their type, and a source's
-// likewise. Hosts don't see the others. `get(index)` returns a param value.
+// likewise; an operator's envelope fields only while its envelope mode plays them
+// (the AHDSR's, the drawn envelope's or the Rate/Level envelope's, its Output
+// Level and Amp Mod with it), and a voice filter's Vowel and Morph while it is of
+// their type. The MODS view's target menu leaves the others out. `get(index)` returns a param value.
 template <class Get>
 bool fieldInUse(const Get &get, int index) {
+    if (index >= kOpBase && index < kMatrixBase) {
+        const int op = (index - kOpBase) / kOpParamCount;
+        const auto field = static_cast<OpParam>((index - kOpBase) % kOpParamCount);
+        const OpEnvMode mode = opEnvMode(get(paramIndex(op, OpParam::EnvMode)));
+        switch (field) {
+        case OpParam::Attack:
+        case OpParam::Hold:
+        case OpParam::Decay:
+        case OpParam::Sustain:
+        case OpParam::Release:
+        case OpParam::AttackCurve:
+        case OpParam::DecayCurve:
+        case OpParam::ReleaseCurve: return mode == OpEnvMode::Adsr;
+        case OpParam::EnvLength:
+        case OpParam::EnvSlew: return mode == OpEnvMode::Curve;
+        case OpParam::EnvRate1:
+        case OpParam::EnvRate2:
+        case OpParam::EnvRate3:
+        case OpParam::EnvRate4:
+        case OpParam::EnvLevel1:
+        case OpParam::EnvLevel2:
+        case OpParam::EnvLevel3:
+        case OpParam::EnvLevel4:
+        case OpParam::EnvRateScale:
+        case OpParam::EnvOut:
+        case OpParam::EnvAtten: return mode == OpEnvMode::Rates;
+        default: return true;
+        }
+    }
+    if (index >= kFilterBase && index < kFilterLinkBase) {
+        const int filter = (index - kFilterBase) / kFilterParamCount;
+        const auto field = static_cast<FilterParam>((index - kFilterBase) % kFilterParamCount);
+        const auto type = static_cast<FilterType>(std::clamp(roundFast(get(paramIndex(filter, FilterParam::Type))), 0L,
+                                                             static_cast<long>(FilterType::Count) - 1L));
+        if (field == FilterParam::Vowel)
+            return type == FilterType::Formant;
+        if (field == FilterParam::Morph)
+            return type == FilterType::Morph;
+        return true;
+    }
     if (const int slot = fxSlotOf(index); slot >= 0) {
         const FxParam field = fxFieldOf(index);
         if (field == FxParam::Type)
@@ -2661,6 +3515,8 @@ bool parseParam(int index, const char *text, double *out);
 const char *lfoShapeName(LfoShape shape);
 const char *waveName(OpWave wave);
 const char *warpName(OpWarp warp);
+const char *uniCurveName(UniCurve curve);
+const char *uniPanName(UniPan pan);
 const char *filterTypeName(FilterType type);
 const char *filterTypeShortName(FilterType type);
 const char *divisionName(int division);
@@ -2671,8 +3527,13 @@ const char *ampModelName(AmpModel model);
 const char *ampCabName(AmpCab cab);
 const char *ampMicName(AmpMic mic);
 const char *routeModeName(RouteMode mode);
+const char *morphModeName(MorphMode mode);
 const char *midiInputName(MidiInput input);
 const char *followInputName(FollowInput input);
+// The sequencer's scales, rates and patterns by number, as its settings show them.
+const char *seqScaleName(int scale);
+const char *seqRateName(int rate);
+const char *seqPatternName(int pattern);
 const char *sourceTypeName(SourceType type);
 const char *fxName(FxType fx);
 

@@ -44,19 +44,31 @@
   </main>
   <footer>
     <div id="failed" class="banner failed" hidden></div>
-    <p id="hint">
-      <span>Play using your keyboard:</span>
-      <span class="piano">
-        <kbd>A</kbd><kbd>W</kbd><kbd>S</kbd><kbd>E</kbd><kbd>D</kbd><kbd>F</kbd><kbd>T</kbd><kbd>G</kbd><kbd>Y</kbd><kbd>H</kbd><kbd>U</kbd><kbd>J</kbd><kbd>K</kbd>
-      </span>
-      <span><kbd>Z</kbd> and <kbd>X</kbd> shift the octave (<span id="octave">C4</span>), <kbd>C</kbd> and <kbd>V</kbd> the
-        velocity (<span id="velocity">100</span>), or click the on-screen keys.</span>
-    </p>
-    <p id="source">
-      <a href="https://github.com/pcdlin/FMVibe">FMVibe on GitHub</a> ·
-      <a href="LICENSE.txt">License</a> ·
-      <a href="THIRD-PARTY-NOTICES.txt">Third-party notices</a>
-    </p>
+    <div id="info">
+      <p id="hint">
+        <span>Play using your keyboard:</span>
+        <span class="piano">
+          <kbd>A</kbd><kbd>W</kbd><kbd>S</kbd><kbd>E</kbd><kbd>D</kbd><kbd>F</kbd><kbd>T</kbd><kbd>G</kbd><kbd>Y</kbd><kbd>H</kbd><kbd>U</kbd><kbd>J</kbd><kbd>K</kbd>
+        </span>
+        <span><kbd>Z</kbd> and <kbd>X</kbd> shift the octave (<span id="octave">C4</span>), <kbd>C</kbd> and <kbd>V</kbd> the
+          velocity (<span id="velocity">100</span>), or click the on-screen keys.</span>
+      </p>
+      <p id="source">
+        <a href="https://github.com/pcdlin/FMVibe">FMVibe on GitHub</a> ·
+        <a href="LICENSE.txt">License</a> ·
+        <a href="THIRD-PARTY-NOTICES.txt">Third-party notices</a>
+      </p>
+      <!-- Shown by main.js where the browser can put the page in full screen (not an iPhone's Safari). -->
+      <button id="fullscreen" type="button" aria-pressed="false" title="Full screen" hidden>
+        <svg class="enter" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/>
+        </svg>
+        <svg class="leave" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/>
+        </svg>
+        <span class="label">Full screen</span>
+      </button>
+    </div>
   </footer>
   <div id="menu" role="menu" hidden></div>
   <div id="toast" role="status"></div>

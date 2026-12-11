@@ -20,6 +20,7 @@ namespace fmvibe {
 
 namespace gui {
 struct UiLayout;
+struct PresetInfo;
 }
 
 constexpr int kDefaultOversampling = 2;
@@ -35,6 +36,15 @@ struct Settings {
     int oversampling = kDefaultOversampling; // 1, 2, 4 or 8
     bool mpe = false;                        // MPE over MIDI (see Synth::setMpe())
     int mpeBendRange = kDefaultMpeBendRange; // 1 to kMaxMpeBendRange semitones
+    // Whether the synth plays at the host's tempo (the title bar's H), and the tempo it plays at while it doesn't, in
+    // BPM (held to the range and rounded as gui::clampTempo() does; 140 to begin with, gui::kDefaultTempo).
+    bool tempoSync = true;
+    double ownTempo = 140.0;
+    // MTS-ESP (see Synth::setTuning()): whether the synth plays the tuning a master or MTS SysEx gives it, and whether
+    // held notes follow it as it changes (else each keeps the one it started in). MTS-ESP off to begin with, and for a
+    // project from before it; retuning continuous.
+    bool mts = false;
+    bool mtsContinuous = true;
 };
 
 // Streams over a file, for presets.
@@ -59,6 +69,13 @@ bool writePatch(const clap_ostream_t *stream, const ParamValues &values, const g
 bool readParams(const clap_istream_t *stream, ParamValues &values);
 // The editor layout chunk that follows the params. It is optional; whatever is missing keeps its default.
 gui::UiLayout readLayout(const clap_istream_t *stream);
+
+// What a preset file (or a state) says about itself (see gui::PresetInfo), read past its params without taking them:
+// false for a stream that isn't FMVibe's state, is of a newer version or ends among the params.
+bool readPresetInfo(const clap_istream_t *stream, gui::PresetInfo &info);
+// The same from a preset file open for reading, seeking past its params rather than reading them, as the library's
+// scan does for every file in the preset folder.
+bool readPresetInfo(FILE *file, gui::PresetInfo &info);
 
 // The settings chunk, in the host's state only: this instance's settings, which presets leave alone.
 bool writeSettings(const clap_ostream_t *stream, const Settings &settings);

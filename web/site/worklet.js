@@ -43,11 +43,18 @@ class FMVibeProcessor extends AudioWorkletProcessor {
           this.dsp.dsp_set(changes[i], changes[i + 1]);
         break;
       }
-      case 'all':
+      case 'all': // a patch loaded (an example, or Init): Play pressed for a sequencer set to Host (see dsp_restart())
         this.valuesView().set(message.values);
+        this.dsp.dsp_restart();
         break;
       case 'note':
-        this.dsp.dsp_note(message.key, message.on ? 1 : 0, message.velocity ?? 100);
+        this.dsp.dsp_note(message.key, message.on ? 1 : 0, message.velocity ?? 100, message.audition ? 1 : 0);
+        break;
+      case 'auditionBend':
+        this.dsp.dsp_audition_bend(message.semitones);
+        break;
+      case 'seqPreview':
+        this.dsp.dsp_seq_preview(message.on ? 1 : 0, message.from ?? -1);
         break;
       case 'tempo':
         this.dsp.dsp_tempo(message.bpm);
