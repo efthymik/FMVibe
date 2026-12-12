@@ -9045,6 +9045,16 @@ void followerChecks(const int (&factors)[4]) {
         std::printf("      a full sine: peak %.3f-%.3f, RMS %.3f-%.3f\n", peak[0], peak[1], rms[0], rms[1]);
         check(peak[0] > 0.98 && peak[1] <= 1.0 && rms[0] > 0.93 && rms[1] <= 1.0,
               "a Follower reads a full sine as full, by its peaks or its RMS");
+        const double least = steady(kHigh, [](ParamValues &p) { p[paramIndex(0, SourceParam::FollowGain)] = -36.0; })[1];
+        const double most = steady(kHigh, [](ParamValues &p) { // a hundredth of it at OUT
+            p[paramIndex(0, OpParam::Out)] = 0.01;
+            p[paramIndex(0, SourceParam::FollowInput)] = static_cast<double>(FollowInput::Out);
+            p[paramIndex(0, SourceParam::FollowGain)] = 36.0;
+        })[1];
+        std::printf("      Gain: a full sine at -36 dB %.4f, one at 1%% at +36 dB %.3f\n", least, most);
+        check(std::abs(least - std::pow(10.0, -36.0 / 20.0)) < 0.001 &&
+                  std::abs(most - 0.01 * std::pow(10.0, 36.0 / 20.0)) < 0.03,
+              "a Follower's Gain takes its level 36 dB down and up");
     }
     {
         const auto out = steady(kHigh, [](ParamValues &p) {

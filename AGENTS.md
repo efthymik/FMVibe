@@ -382,8 +382,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     2 dB over where it settles;
   - the Follower source: its own fields (which hosts aren't given) reading back from their text; at 0 ms following
     an operator's envelope a block late; its Attack and Release setting how fast it rises and falls, alike at every
-    oversampling factor; a full sine read as full by its peaks and its RMS; following OUT, an operator heard nowhere,
-    a filter and a shaper, its Low Cut leaving out what is below it; following its own input round a loop staying
+    oversampling factor; a full sine read as full by its peaks and its RMS, and 36 dB down and up by its Gain; following
+    OUT, an operator heard nowhere, a filter and a shaper, its Low Cut leaving out what is below it; following its own input round a loop staying
     finite, the note ending; switched off, or modulating nothing, leaving the sound bit for bit as it was; on an
     operator's level, its Gain swung by an LFO, without zipper; reaching Volume through the newest voice and holding
     there through a reverb's tail; starting each new voice at 0 and carrying on through a legato note and into a note

@@ -364,7 +364,7 @@ What the plugin does and how its editor works, in full. Building and installing 
     input that is switched off puts out nothing. It measures each 32-sample block's **Peak** (to begin with) or
     **RMS** (times √2, so a sine reads the same either way) at the voice's own rate, oversampled, after a 12 dB
     high-pass at **Low Cut** (Off, to begin with, up to 5 kHz) so it can follow what is above it, times its **Gain**
-    (−12 to +36 dB, 0 to begin with), held to 0–100 % (full scale, an operator at its full level, is 100 %). It moves
+    (−36 to +36 dB, 0 to begin with), held to 0–100 % (full scale, an operator at its full level, is 100 %). It moves
     toward that level once a block, through **Attack** while it is louder and **Release** while it is quieter (an
     envelope's times, 0 ms to 10 s; a new Follower starts at 5 ms and 150 ms), alike at every oversampling factor.
     The sources run before the sound in each block, so it hears the block before: 32 to 64 samples late (under

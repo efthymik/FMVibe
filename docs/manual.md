@@ -850,7 +850,7 @@ A Follower is an envelope follower: it turns how loud a voice's own sound is int
   that are switched off are listed faintly; you can still pick them, but they give nothing until switched on.
 - **PEAK** | **RMS**: follows the peaks (default) or the average level. Both read a full-scale sine as 100 %.
 - **Attack** and **Release**: how fast it rises and falls, 0 ms to 10 s. A new Follower starts at 5 ms and 150 ms.
-- **Gain**: −12 to +36 dB before the output is limited to 0–100 %. Raise it to follow quiet sounds.
+- **Gain**: −36 to +36 dB before the output is limited to 0–100 %. Raise it to follow quiet sounds.
 - **Low Cut**: a high-pass filter in front of the follower, Off (default) or up to 5 kHz, so it follows only the upper
   part of the sound. Double-click the knob to set it back to Off.
 

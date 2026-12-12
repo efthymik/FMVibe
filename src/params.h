@@ -1030,7 +1030,7 @@ constexpr double kMaxWidenerHighPass = 2000.0; // Hz, the top of the widener's C
 constexpr double kMaxUtilityWidth = 2.0;       // the utility's Width at its top: the sides twice as loud
 constexpr double kMaxUtilityMonoBass = 500.0;  // Hz, the top of the utility's Mono Bass knob
 constexpr double kMaxFollowLowCut = 5000.0;    // Hz, the top of a Follower source's Low Cut knob
-constexpr double kMinFollowGainDb = -12.0, kMaxFollowGainDb = 36.0; // a Follower source's Gain
+constexpr double kMinFollowGainDb = -36.0, kMaxFollowGainDb = 36.0; // a Follower source's Gain
 // The utility's Gain knob (0..1) as a gain: its cube, scaled so the top is kMaxUtilityGainDb, so 0 is silence, the
 // middle about -6 dB and 0.63 0 dB (where it starts), the knob turning evenly through what is heard.
 // utilityGainNorm() is the knob for a gain.
