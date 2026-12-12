@@ -550,7 +550,6 @@ private:
         double slide = 0.5;     // its note's slide, 0..1, resting in the middle
         bool newRandom = false; // (re)started: its random LFOs take a new value in its next block
         std::array<double, kMaxSources> follow{}; // what Midi sources put out, 0..1, and Curves through their Slew
-        std::array<Follower, kMaxSources> followers{}; // what Follower sources hear and put out
         double fmScale = 0.0;   // ramped, like the output gains and levels
         Levels levels{};
         double gainL = 0.0;
@@ -649,6 +648,8 @@ private:
         std::array<Memo<OpTune, 6>, kOps> opTune{};
         std::array<Memo<PanTurn, 1>, kOps> opPan{};
         Memo<PanTurn, 1> pan{};
+        // What its Follower sources hear and put out: 2 KB that only some patches use, so past what the loop reads too.
+        std::array<Follower, kMaxSources> followers{};
     };
 
     struct HeldNote {
@@ -909,6 +910,24 @@ private:
     uint32_t opSourceMask_ = 0;
     void runOpSources(Voice &v, const ParamValues &params);
     void finishOpSources(Voice &v, const std::array<bool, kOps> &opOn, uint32_t frames);
+    // The Followers of the voice being rendered, for this block: what each hears, `in` an operator's, a filter's or a
+    // shaper's output (mono), or null for the voice's OUT (both channels), and its Low Cut's high-pass (a 12 dB TPT
+    // state-variable filter, as Cytomic's) where it has one.
+    struct FollowTap {
+        Follower *f = nullptr;
+        const double *in = nullptr;
+        bool cut = false;
+        double k = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+    };
+    std::array<FollowTap, kMaxSources> followTaps_{};
+    int followCount_ = 0;
+    // What the Follower in place `s` puts out this block, from what it heard over the last one.
+    double runFollower(Voice &v, int s, const double *p, uint32_t hostFrames) const;
+    // Sets up the taps of the places in `following`, a bit each; then takes each sample the voice plays (its OUT's two
+    // channels); then ends the block.
+    void startFollowers(Voice &v, const double *p, uint32_t following);
+    void hearFollowers(double left, double right);
+    void finishFollowers(uint32_t frames);
     // Filter FM: an operator on a filter's Cutoff moves it every sample, rather than as of the last control block. A
     // modulation as the block has it: the filter (a voice's, or the effect's slot), the operator, how many octaves its
     // full swing takes the cutoff, the slot's curve and the operator's polarity.
