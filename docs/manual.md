@@ -858,7 +858,7 @@ The display traces the most recent note's level over about the last second.
 
 Each new note starts its Follower at 0; a legato note carries it on. A Follower can modulate what it listens to, for
 example the level of the operator it follows. It responds about a millisecond late, so with very short times and a
-large depth such a loop can wobble slightly.
+large depth such a loop can fluctuate slightly.
 
 ### Macros
 
