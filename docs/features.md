@@ -2345,7 +2345,9 @@ what it started goes on.
   envelope card's (a double-click puts Low Cut back to Off); and under those a trace across the card of what the
   newest voice got from it over about the last second, filled from the bottom under a dashed line at full scale, a
   dot at its newest point while notes play. It moves with each poll while notes play, repainting its card alone,
-  and stands still while none do. Its list, longer than the panel, reaches on over the keyboard strip.
+  stands still while none do, and starts empty for another Follower in its place and for another patch
+  (`Controller::patchLoads()`). Its list, level with the other cards' and longer than the panel, reaches on over the
+  keyboard strip.
   Below, the sources' cards show four at a time, and after the last one, while there is room for more, a dashed
   card with a plus, **Add Source**, as tall as the cards, opens the list of source types at the mouse, moved back
   inside the editor where it would reach past an edge (Envelope, LFO, Curve,

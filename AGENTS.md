@@ -756,7 +756,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - a Follower source from + SOURCE's list, on OUT at 5 ms and 150 ms: its input's list (reaching on over the keyboard
     strip) picking an operator and a filter, undoably, its PEAK | RMS setting its detector, its Gain and Low Cut knobs
     turning and a double-click putting Low Cut back to Off; its trace rising with the newest voice's level (read off
-    the rendered pixels), repainting its card alone as a whole paint would; named Follower 1, and folded;
+    the rendered pixels), repainting its card alone as a whole paint would, staying as the notes end and starting empty
+    for another Follower in its place and for another patch loaded (read off the rendered pixels); its list level with
+    the other source cards' and its trace ending where their displays do; named Follower 1, and folded;
   - with an LFO in each of the 32 places, a MODS row's source menu listing them in two columns of 16 inside the
     editor, the last place's at the second's foot taking the row's modulation;
   - adding an empty modulation in the MODS tab: it opens its source's menu, takes a source and modulates nothing,

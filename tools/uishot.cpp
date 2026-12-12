@@ -13340,8 +13340,11 @@ void testModsMoveDepth(const std::filesystem::path &dir, Renderer &renderer) {
 // the top row, Attack, Release, Gain and Low Cut in a row under them and its trace across the card (see
 // detail::followerInputButton() and on). It starts on OUT at 5 ms and 150 ms. Its list picks C and Filter 1, undoably;
 // RMS and Peak set its detector; the wheel turns Gain and Low Cut, a double-click putting Low Cut back to Off. Its
-// trace moves with what the newest voice gets from it, repainting its card alone, as a whole paint would. Folded, it
-// reads FLW 1; the MODS view and the host call it Follower 1.
+// trace moves with what the newest voice gets from it, repainting its card alone, as a whole paint would; it stands
+// still once no notes play, and starts empty for another Follower added in its place and for another patch loaded (with
+// what the voices put out last, the patch before's, left out of it). Its list is level with a MIDI card's and an LFO
+// card's, and its trace ends where their displays do. Folded, it reads FLW 1; the MODS view and the host call it
+// Follower 1.
 void testFollowerSource(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
     View view(model);
@@ -13395,7 +13398,7 @@ void testFollowerSource(const std::filesystem::path &dir, Renderer &renderer) {
     // Its trace, as the newest voice's level goes up: drawn higher across the display, repainting the card alone.
     auto sameArea = [](Rect a, Rect b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; };
     const Rect display = detail::followerDisplay(card);
-    const Point high{display.right() - 8.0f, display.y + 8.0f};
+    const Point high{display.right() - 5.0f, display.y + 8.0f}; // in its dot, once loud
     model.live.voices = 1;
     model.live.sources[0] = 0.0f;
     view.mouseMove({600.0f, 328.0f}, {});
@@ -13416,8 +13419,50 @@ void testFollowerSource(const std::filesystem::path &dir, Renderer &renderer) {
     std::printf("follower trace: top right %06x -> %06x\n", quiet, loud);
     check(polled && alone && repainted && traceShot && part == full && loud != quiet,
           "a Follower's trace follows the newest voice, repainting its card alone as a whole paint would");
-    model.live = Telemetry{};
+
+    // Whose trace it is: a loud one stays as its notes end, and is gone for the next Follower and the next patch.
+    const Point middle{display.center().x, display.y + 12.0f};
+    auto shows = [&](const char *name) {
+        renderer.save(view, dir / name);
+        return renderer.pixel(middle);
+    };
+    auto playLoud = [&] {
+        model.live.voices = 1;
+        model.live.sources[0] = 0.9f;
+        for (int i = 0; i < 80; ++i)
+            view.poll();
+    };
+    auto endNotes = [&] {
+        model.live = Telemetry{};
+        view.poll();
+    };
+    const uint32_t empty = shows("11t-follower-trace-empty.png"); // quiet there but for the newest poll
+    playLoud();
+    endNotes();
+    const uint32_t stays = shows("11t-follower-trace-stays.png");
+    click(view, detail::sourceRemove(0.0f).center());
     view.poll();
+    const bool removed = model.value(paramIndex(0, SourceParam::Type)) == static_cast<double>(SourceType::None);
+    click(view, detail::sourceMenuButton().center());
+    click(view, sourceMenuEntry(SourceType::Follower));
+    view.mouseMove({600.0f, 328.0f}, {});
+    view.poll();
+    const bool again = model.value(paramIndex(0, SourceParam::Type)) == static_cast<double>(SourceType::Follower);
+    const uint32_t another = shows("11t-follower-trace-another.png");
+    playLoud();
+    const uint32_t loudAgain = shows("11t-follower-trace-loud.png");
+    model.clearHistory(); // as a preset loaded has it: here one holding a Follower in the same place
+    const bool loadSeen = view.poll();
+    endNotes();
+    const uint32_t loaded = shows("11t-follower-trace-loaded.png");
+    std::printf("follower trace: empty %06x, notes ended %06x, another %06x, loud %06x, loaded %06x\n", empty, stays,
+                another, loudAgain, loaded);
+    check(removed && again && loadSeen && stays != empty && another == empty && loudAgain == stays && loaded == empty,
+          "a Follower's trace stays as its notes end, and starts empty for another Follower in its place and another "
+          "patch");
+    check(button.y == detail::lfoShapeButton(0.0f).y && button.y == detail::midiInputButton(card).y &&
+              display.bottom() == detail::sourceDisplay(0.0f).bottom(),
+          "a Follower card's list is level with the other source cards' and its trace ends where their displays do");
 
     auto get = [&](int index) { return model.value(index); };
     const bool named = gui::sourceName(model.layout(), get, 0) == trf(Str::SourceNameFollower, {"1"});

@@ -1145,6 +1145,16 @@ bool View::poll() {
             everywhere = everywhere || t.voices == 0;
         }
     everywhere = everywhere || changed; // a param: it may show anywhere
+    // A Follower's trace starts empty: it is neither that of one before it in its place nor, once another patch has
+    // loaded, of the one the patch before had there.
+    const uint64_t loads = controller_.patchLoads();
+    const bool loaded = loads != followLoadsSeen_;
+    followLoadsSeen_ = loads;
+    if (changed || loaded)
+        for (int s = 0; s < kMaxSources; ++s)
+            if (loaded || mods_.sourceTypeOf(s) != SourceType::Follower)
+                followTrace_[s].fill(0.0f);
+    everywhere = everywhere || loaded;
     const Rect header{0.0f, 0.0f, kWidth, kHeaderH};
     // The editor's bands, as paint() leaves out those an area doesn't reach: the panels' row (the routing panel or
     // the FX view, and the inspector, or the shape and partial editors over them; or the SEQ view, reaching down over
@@ -1223,8 +1233,8 @@ bool View::poll() {
                 t.envPos[s] != telemetry_.envPos[s] || (t.voices > 0 && t.lfoRates[s] != 0.0f))
                 inCard(s);
         // A Follower's trace takes what the newest voice gets from it at each poll while notes play, moving along; it
-        // stands still while none do.
-        if (t.voices > 0)
+        // stands still while none do. As a patch loads, what the voices put out last is the patch's before.
+        if (t.voices > 0 && !loaded)
             for (int s = 0; s < kMaxSources; ++s)
                 if (mods_.sourceTypeOf(s) == SourceType::Follower) {
                     followHead_[s] = (followHead_[s] + 1) % kFollowTrace;
@@ -1754,7 +1764,7 @@ std::vector<View::Widget> View::widgets() const {
                 paramIndex(s, SourceParam::FollowGain), paramIndex(s, SourceParam::FollowLowCut)};
             const Str labels[kFollowerKnobs] = {Str::LabelAttack, Str::LabelRelease, Str::LabelGain, Str::LabelLowCut};
             for (int i = 0; i < kFollowerKnobs; ++i)
-                knob(params[i], followerKnob(p, i), 32.0f, tr(labels[i]));
+                knob(params[i], followerKnob(p, i), kFollowerKnobD, tr(labels[i]));
         }
         // Its modulations are listed in the MODS view, which the button under its display shows.
         add(Kind::SourceMods, sourceModsButton(card), -1, s);

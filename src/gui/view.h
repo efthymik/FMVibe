@@ -872,6 +872,7 @@ private:
     static constexpr int kFollowTrace = 64;
     std::array<std::array<float, kFollowTrace>, kMaxSources> followTrace_{};
     std::array<int, kMaxSources> followHead_{};
+    uint64_t followLoadsSeen_ = 0; // the patch loads the traces are from (see Controller::patchLoads())
     std::vector<Rect> changedAreas_;         // see changedAreas()
     // The output scope's level, following its spans' peaks (see followScopeLevel()), which its trace is drawn to (the
     // operator scope's is the inspector's).
