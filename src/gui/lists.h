@@ -71,6 +71,9 @@ inline bool isClipMode(int param) {
 inline bool isMidiInput(int param) {
     return sourceFieldOf(param) == SourceParam::MidiInput;
 }
+inline bool isFollowInput(int param) {
+    return sourceFieldOf(param) == SourceParam::FollowInput;
+}
 
 // The voice filter a param is one of, or -1.
 inline int filterOfParam(int param) {
@@ -262,6 +265,7 @@ inline int listCount(int param, int shown = 0, bool model = false) {
            : isCurveClock(param)                      ? kCurveModes
            : isEnvClock(param)                        ? 2
            : isMidiInput(param)                       ? static_cast<int>(MidiInput::Count)
+           : isFollowInput(param)                     ? static_cast<int>(FollowInput::Count)
            : fxFieldOf(param) == FxParam::ReverbType ? static_cast<int>(ReverbType::Count)
            : fxFieldOf(param) == FxParam::AmpModel   ? static_cast<int>(AmpModel::Count)
            : fxFieldOf(param) == FxParam::AmpCab     ? static_cast<int>(AmpCab::Count)
@@ -286,6 +290,8 @@ inline std::string listItemName(int param, int value, bool model = false) {
         return tr(kCurveClockNames[static_cast<int>(envClockOf(value))]);
     if (isMidiInput(param))
         return midiInputName(static_cast<MidiInput>(value));
+    if (isFollowInput(param))
+        return followInputName(static_cast<FollowInput>(value));
     if (fxFieldOf(param) == FxParam::AmpModel)
         return ampModelName(static_cast<AmpModel>(value));
     if (fxFieldOf(param) == FxParam::AmpCab)

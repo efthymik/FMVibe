@@ -39,7 +39,7 @@ constexpr bool idsRoundTrip(int from, int to) {
 // Six parts (as many as fmvibe_id_checks() builds) of six static_asserts of 1500 params each. (MSVC allows an
 // expression 1,048,576 steps, fewer than GCC, so the asserts are small.)
 constexpr int kIdCheckParts = 6, kIdCheckStep = 1500, kIdCheckPart = 6 * kIdCheckStep;
-static_assert(kParamCount == 52544 && kParamCount <= kIdCheckParts * kIdCheckPart);
+static_assert(kParamCount == 52672 && kParamCount <= kIdCheckParts * kIdCheckPart);
 static_assert(FMVIBE_ID_CHECK_PART >= 0 && FMVIBE_ID_CHECK_PART < kIdCheckParts);
 constexpr int kFrom = FMVIBE_ID_CHECK_PART * kIdCheckPart;
 static_assert(idsRoundTrip(kFrom, kFrom + kIdCheckStep), "param id layout overlaps");

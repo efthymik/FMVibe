@@ -7,8 +7,8 @@ changing a feature. How to use it, for the plugin's users, is in the user manual
 
 ## Ground rules
 
-- Parameter ids, the wave, warp, unison curve and pan, filter type, effect type, source type, amp model, cabinet,
-  mic, morph mode and fixed Mult lists, and the state layout are
+- Parameter ids, the wave, warp, unison curve and pan, filter type, effect type, source type, Follower input, amp
+  model, cabinet, mic, morph mode and fixed Mult lists, and the state layout are
   stored in host projects and preset files: follow the rules under [Plugin facts](#plugin-facts) when touching them.
   The state version rises at most once between two tagged releases: look at `git diff <last tag> -- src/state.cpp`
   before raising it, and add to the step already made if there is one.
@@ -224,7 +224,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
   knob dragged past the voices allocated asks for none while the mouse holds it and one once let go and settled; that on the SEQ tab a wheel message with Ctrl in its keys zooms
   the roll, though the thread's own idea of Ctrl is up (as while the host has the keyboard); that with nothing
   sounding processing sleeps, but not while the
-  editor shows a free LFO running (the plugin asking the host to process again as one comes on); that a new editor,
+  editor shows a free LFO running (the plugin asking the host to process again as one comes on), nor while a Follower
+  on Master still falls after the last note; that a new editor,
   and one at a saved zoom 3, opens within the screen's work area, and folding the keyboard asks for sizes within it; that a window the host
   widened past the editor's proportions is left as it is by a state with the same layout, and the fold there asks for
   the size at the width the editor is drawn at;
@@ -380,6 +381,17 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - Drive keeping a sound's level: a saw at -24 to +6 dB through an open low-pass and Sallen-Key low-pass, at Drive
     50 and 100 %, coming out within 1 dB of its level undriven, and a note starting at full Drive peaking no more than
     2 dB over where it settles;
+  - the Follower source: its own fields (which hosts aren't given) reading back from their text; at 0 ms following
+    an operator's envelope a block late; its Attack and Release setting how fast it rises and falls, alike at every
+    oversampling factor; a full sine read as full by its peaks and its RMS, and 36 dB down and up by its Gain; following
+    OUT, an operator heard nowhere, a filter and a shaper, its Low Cut leaving out what is below it; following its own input round a loop staying
+    finite, the note ending; switched off, or modulating nothing, leaving the sound bit for bit as it was; on an
+    operator's level, its Gain swung by an LFO, without zipper; reaching Volume through the newest voice and holding
+    there through a reverb's tail; starting each new voice at 0 and carrying on through a legato note and into a note
+    joining a held one in poly legato; on Master, following the output's peaks after a delay and Volume a block late,
+    the same in a second note from its first block, its Low Cut leaving out what is below it, going on through a
+    reverb's tail with what it modulates, falling to nothing once all is silent and as a patch loads, and round a loop
+    through a delay's Feedback and Volume staying finite, the note ending; and what it costs at 16 voices (printed);
   - the Random source's steps and glides, and at 0 Hz a value for each note, anywhere, at once and held (a mono
     retrigger taking a new one), a freeform shape's points at one time (a vertical line, its last
     counting, and a point at the cycle's end holding a one-shot there), a Curve source playing sample for sample as
@@ -745,6 +757,13 @@ the plain CMake commands and installing into a host are in the [README](README.m
     upward as it shows; a Curve source added second from the list,
     unipolar and widened, its Unipolar switch under its clock list, undoably, and folded showing
     CRV and its number (read off the rendered pixels);
+  - a Follower source from + SOURCE's list, on OUT at 5 ms and 150 ms: its input's list (reaching on over the keyboard
+    strip) picking an operator and a filter, undoably, and Master, its last, inside the editor with the strip collapsed
+    too, its PEAK | RMS setting its detector, its Gain and Low Cut knobs turning and a double-click putting Low Cut back
+    to Off; its trace rising with the newest voice's level (read off the rendered pixels), repainting its card alone as
+    a whole paint would, staying as the notes end and starting empty for another Follower in its place and for another
+    patch loaded, and on Master going on through the effects' tail (read off the rendered pixels); its list level with
+    the other source cards' and its trace ending where their displays do; named Follower 1, and folded;
   - with an LFO in each of the 32 places, a MODS row's source menu listing them in two columns of 16 inside the
     editor, the last place's at the second's foot taking the row's modulation;
   - adding an empty modulation in the MODS tab: it opens its source's menu, takes a source and modulates nothing,
@@ -1718,7 +1737,8 @@ itself.
   36400 + 40·slot; the slots past the
   first 16 every field
   26000 + 200·(slot - 16)), source places
-  2800 + 40·place, freeform shapes 4000 + 100·place (their points past the 33rd 15000 + 100·place), the sources'
+  2800 + 40·place (their fields past the 40th, a Follower's past its Input, 85000 + 20·place), freeform shapes
+  4000 + 100·place (their points past the 33rd 15000 + 100·place), the sources'
   later slots 6000 + 30·place (the places past the first 16 every field 58000 + 100·(place - 16), and their shapes
   every field 60000 + 200·(place - 16)), shaper effects' curves 7000 + 50·slot (their points past the 16th
   17000 + 200·slot; the slots past the first 16 every field 30000 + 200·(slot - 16)), the chain's order 33400 + place,
@@ -1755,7 +1775,8 @@ itself.
   degrees' cents, then its keyboard mapping's fields and 128 entries.
   Once released, new fields go at the end of their section's
   enum and fields are never reordered. The same goes for the wave, filter type, effect type, source type, route
-  mode, slot aux field, split field, wire field, port, amp model, cabinet, mic, fixed Mult, operator sync (`OpSync`),
+  mode, slot aux field, split field, wire field, port, amp model, cabinet, mic, fixed Mult, Follower input
+  (`FollowInput`), operator sync (`OpSync`),
   warp (`OpWarp`), unison curve (`UniCurve`), unison pan (`UniPan`), envelope mode (`OpEnvMode`), morph mode (`MorphMode`) and the sequencer's play
   mode, rate, order and scale (`SeqPlay`, `SeqRate`, `SeqOrder`, `SeqScale`) and curve (`SeqCurve`) lists, keyboard
   scaling's curve (`KeyCurve`), the feedback's mode (`FeedbackMode`), the routing views and the operator page's tabs,
@@ -1773,8 +1794,9 @@ itself.
   a later state holds with it plays it as a Random source does; and the LFO's Custom shape (`LfoShape::Custom`),
   which the Curve source took over, a state from before version 12 loading an LFO with it as a Curve source.
 - Like an effect slot, each of the 32 source places has the fields of every type (an LFO's, an envelope's, Slew, CC,
-  Bipolar and Input for Random and MIDI, and Curve's Sustain, loop region and Slew), and a Type param (Empty, LFO, Envelope,
-  Random, MIDI or Curve) that picks which are used (`sourceFieldUsedBy()`). A Random source is a random LFO: it runs
+  Bipolar and Input for Random and MIDI, Curve's Sustain, loop region and Slew, and a Follower's Input, Gain, RMS and
+  Low Cut), and a Type param (Empty, LFO, Envelope, Random, MIDI, Curve or Follower) that picks which are used
+  (`sourceFieldUsedBy()`). A Random source is a random LFO: it runs
   through the LFOs' code with the LFO's clock fields, Smooth and Chaos, as an LFO of the retired Random shape
   (`lfoShape()`), its polarity its own Bipolar. A Curve source is an LFO of a drawn shape: it runs as an LFO of the
   retired Custom shape, with every LFO field but Shape (its polarity the LFO's Unipolar, which the editor turns on for
@@ -1787,11 +1809,18 @@ itself.
   from the level it is at, an offset on top of the curve fading by the next point (or over 5 ms, `kCurveGlide`), on
   to the curve's end; `Synth::modulationReleasing()` keeps the voice until then, as it does for a releasing mod
   envelope. Its `CurveSlew`, after them (Off at 0, `Synth::curveSlew()`), lags what it puts out behind its curve as a
-  MIDI source's Slew does. Hosts are given only a place's slot depths and Amounts; its fields go by place
+  MIDI source's Slew does. A Follower follows a voice's own sound (OUT, an operator, a filter or a shaper) through an
+  envelope's Attack and Release, its polarity Random's and MIDI's Bipolar: it measures its input in the voice's sample
+  loop (`renderBlock()`), only while one is on, and moves on once a block in the sources' loop, hearing the block
+  before; a voice joining a held one in poly legato takes the held one's Followers on. On the Master input
+  (`FollowInput::Master`) it is one for every voice (`Synth::masterFollowers_`), which measures what `renderSpan()` puts
+  out after the effects and Volume, moves on before the voices run and goes on in the effects' tail (`fxTailBlock()`),
+  the CLAP plugin staying awake until it has fallen (`followersFalling()`). Hosts are given only a place's
+  slot depths and Amounts; its fields go by place
   ("Mod 3 Rate"), since a name can't follow the type. A MIDI source takes CLAP MIDI events
   (controllers, channel and polyphonic aftertouch) and CLAP's pressure and brightness note expressions, as its Input
   picks.
-- Hosts are given 2,069 of the 52,544 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
+- Hosts are given 2,069 of the 52,672 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
   `src/params.h`), 1,600 of them the slots' depths and Amounts. The editor's alone are those the table marks
   `CLAP_PARAM_IS_HIDDEN` (the drawn shapes and curves, the operators' drawn envelopes' fields, the patch's own tuning, the Custom waves' partials and counts, the chain's retired order, the
   feedback's route modes and the retired fields), every slot's target, aux, curve and bypass, the effect slots'

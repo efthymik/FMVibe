@@ -313,9 +313,10 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
         MenuNode lfos = category(tr(Str::CascadeLfos)), envs = category(tr(Str::CascadeEnvelopes)),
                  others = category(tr(Str::CascadeNoteMidi));
         for (int source : mods_.sources())
-            (runsLfo(mods_.sourceTypeOf(source))             ? lfos // Random among them, a random LFO
-             : mods_.sourceTypeOf(source) == SourceType::Env ? envs
-                                                             : others)
+            (runsLfo(mods_.sourceTypeOf(source)) ? lfos // Random among them, a random LFO
+             : mods_.sourceTypeOf(source) == SourceType::Env || mods_.sourceTypeOf(source) == SourceType::Follower
+                 ? envs // the Followers among them
+                 : others)
                 .children.push_back(sourcePick(source));
         keep(inColumns(std::move(lfos)));
         keep(inColumns(std::move(envs)));

@@ -599,6 +599,11 @@ int ModulationModel::addSource(SourceType type, int copyOf) {
         changes.push_back({paramIndex(source, SourceParam::Bipolar), 1.0});
     if (type == SourceType::Curve && copyOf < 0)
         changes.push_back({paramIndex(source, SourceParam::Unipolar), 1.0});
+    // A new Follower answers in 5 ms and lets go over 150 ms, where an envelope's times start at 1 ms and 15 ms.
+    if (type == SourceType::Follower && copyOf < 0) {
+        changes.push_back({paramIndex(source, SourceParam::Attack), normFromEnvTime(0.005)});
+        changes.push_back({paramIndex(source, SourceParam::Release), normFromEnvTime(0.15)});
+    }
     changes.push_back({paramIndex(source, SourceParam::Type), static_cast<double>(type)});
     const auto at = copyOf >= 0 ? std::find(shown.begin(), shown.end(), copyOf) + 1 : shown.end();
     shown.insert(at, source);

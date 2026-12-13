@@ -491,7 +491,7 @@ Color View::listColor(int param) const {
         return kAccent;
     if (routeModeFrom(param) >= 0)
         return routeColor(routeModeFrom(param), routeModeTo(param));
-    if (isLfoShape(param) || isMidiInput(param) || isCurveClock(param))
+    if (isLfoShape(param) || isMidiInput(param) || isFollowInput(param) || isCurveClock(param))
         return kSourceColors[sourceOf(param)];
     if (isSplitSlope(param))
         return splitColor();
@@ -1145,6 +1145,16 @@ bool View::poll() {
             everywhere = everywhere || t.voices == 0;
         }
     everywhere = everywhere || changed; // a param: it may show anywhere
+    // A Follower's trace starts empty: it is neither that of one before it in its place nor, once another patch has
+    // loaded, of the one the patch before had there.
+    const uint64_t loads = controller_.patchLoads();
+    const bool loaded = loads != followLoadsSeen_;
+    followLoadsSeen_ = loads;
+    if (changed || loaded)
+        for (int s = 0; s < kMaxSources; ++s)
+            if (loaded || mods_.sourceTypeOf(s) != SourceType::Follower)
+                followTrace_[s].fill(0.0f);
+    everywhere = everywhere || loaded;
     const Rect header{0.0f, 0.0f, kWidth, kHeaderH};
     // The editor's bands, as paint() leaves out those an area doesn't reach: the panels' row (the routing panel or
     // the FX view, and the inspector, or the shape and partial editors over them; or the SEQ view, reaching down over
@@ -1215,6 +1225,18 @@ bool View::poll() {
             if (t.slotOffset[k] != telemetry_.slotOffset[k])
                 inTarget(slotTarget(value(slotTargetIndex(k / kSlots, k % kSlots))));
     }
+    // A Follower's trace takes what the newest voice gets from it at each poll while notes play, moving along, and one
+    // on the Master input goes on through the effects' tail; it stands still while none do. As a patch loads, what the
+    // voices put out last is the patch's before.
+    if (!loaded)
+        for (int s = 0; s < kMaxSources; ++s)
+            if (followerMoves(t, s)) {
+                followHead_[s] = (followHead_[s] + 1) % kFollowTrace;
+                followTrace_[s][followHead_[s]] = mods_.sourceOn(s) ? std::clamp(t.sources[s], 0.0f, 1.0f) : 0.0f;
+                inCard(s);
+            } else if (followerMoves(telemetry_, s)) { // its dot goes
+                inCard(s);
+            }
     if (t.voices > 0 || telemetry_.voices > 0) {
         for (int s = 0; s < kMaxSources && !everywhere; ++s)
             if (t.sources[s] != telemetry_.sources[s] || t.lfoPhases[s] != telemetry_.lfoPhases[s] ||
@@ -1727,6 +1749,24 @@ std::vector<View::Widget> View::widgets() const {
             if (std::lround(value(input)) == static_cast<long>(MidiInput::Cc))
                 knob(paramIndex(s, SourceParam::CcNumber), {p.x + 172.0f, p.y + 54.0f}, 32.0f, tr(Str::LabelCc));
             knob(paramIndex(s, SourceParam::Slew), {p.x + 228.0f, p.y + 54.0f}, 32.0f, tr(Str::LabelSlew));
+        } else if (mods_.sourceTypeOf(s) == SourceType::Follower) {
+            // Its input's list button and Peak | RMS on the top row, its four knobs in a row under them, as an
+            // envelope's; its trace across the card under those (painted with the card). Its list opens as an LFO's
+            // shapes do.
+            const int input = paramIndex(s, SourceParam::FollowInput);
+            add(Kind::ListButton, followerInputButton(p), input);
+            if (listMenu_ == input)
+                lfoList = followerInputButton(p);
+            const size_t modes = list.size();
+            for (int rms = 0; rms < 2; ++rms)
+                add(Kind::Choice, followerModeButton(p, rms), paramIndex(s, SourceParam::FollowRms), s, rms);
+            mergeButtons(list, modes);
+            const int params[kFollowerKnobs] = {
+                paramIndex(s, SourceParam::Attack), paramIndex(s, SourceParam::Release),
+                paramIndex(s, SourceParam::FollowGain), paramIndex(s, SourceParam::FollowLowCut)};
+            const Str labels[kFollowerKnobs] = {Str::LabelAttack, Str::LabelRelease, Str::LabelGain, Str::LabelLowCut};
+            for (int i = 0; i < kFollowerKnobs; ++i)
+                knob(params[i], followerKnob(p, i), kFollowerKnobD, tr(labels[i]));
         }
         // Its modulations are listed in the MODS view, which the button under its display shows.
         add(Kind::SourceMods, sourceModsButton(card), -1, s);
@@ -2040,15 +2080,20 @@ std::vector<View::Widget> View::widgets() const {
     for (const Panel *panel : panels_) // theirs: the SEQ view's scale and snap lists, the MODS view's open menu, the
         panel->popups(list);           // panel of algorithms and a route's list of modes
     // An LFO's list of shapes, under its button on its card, cut off at the row's ends like the card, though
-    // reaching past its bottom.
+    // reaching past its bottom; a Follower's inputs, too many for the panel, on over the keyboard strip.
     if (lfoList.w > 0.0f) {
         const int items = listItems(listMenu_);
+        Rect clip = sourceListClip();
+        if (isFollowInput(listMenu_))
+            clip.h = height() - clip.y;
+        const float row = isFollowInput(listMenu_) ? kFollowerInputRow : kListRow;
         add(Kind::ListMenu, {0.0f, 0.0f, View::kWidth, height()}, -1, 0);
-        add(Kind::ListMenu, listMenu(lfoList, items), -1, 1);
-        list.back().clip = sourceListClip();
+        add(Kind::ListMenu, listMenu(lfoList, items, row), -1, 1);
+        list.back().clip = clip;
         for (int item = 0; item < items; ++item) {
-            add(Kind::ListItem, listMenuItem(lfoList, items, item), listMenu_, -1, listItemValue(listMenu_, item));
-            list.back().clip = sourceListClip();
+            add(Kind::ListItem, listMenuItem(lfoList, items, item, row), listMenu_, -1,
+                listItemValue(listMenu_, item));
+            list.back().clip = clip;
         }
     }
     // The open list of a parametric EQ band's shapes, above its button, while that card is on screen.
@@ -4272,9 +4317,12 @@ void View::paintSource(Canvas &c, float card, int s) {
         for (int d = 0; d < 6; ++d)
             c.fillCircle({p.center().x - 5.0f + (d / 2) * 5.0f, p.y + 35.0f + (d % 2) * 5.0f}, 1.4f, grip ? kText : kFaint);
         std::string name = mods_.sourceName(s);
-        // "Random" and "Curve" too long for the strip: their short names, by their number.
-        if (mods_.sourceTypeOf(s) == SourceType::Random || mods_.sourceTypeOf(s) == SourceType::Curve)
-            name = trf(mods_.sourceTypeOf(s) == SourceType::Random ? Str::SourceFoldedRandom : Str::SourceFoldedCurve,
+        // "Random", "Curve" and "Follower" too long for the strip: their short names, by their number.
+        if (const SourceType type = mods_.sourceTypeOf(s);
+            type == SourceType::Random || type == SourceType::Curve || type == SourceType::Follower)
+            name = trf(type == SourceType::Random  ? Str::SourceFoldedRandom
+                       : type == SourceType::Curve ? Str::SourceFoldedCurve
+                                                   : Str::SourceFoldedFollower,
                        {name.substr(name.find_last_of(' ') + 1)});
         paintDownward(c, {p.x, p.y + 104.0f, p.w, p.h - 110.0f}, upperCase(name), mods_.sourceOn(s) ? color : kDim);
         return;
@@ -4291,6 +4339,8 @@ void View::paintSource(Canvas &c, float card, int s) {
         paintLfo(c, sourceDisplay(card), s);
     } else if (mods_.sourceTypeOf(s) == SourceType::Env) {
         paintEnvelope(c, sourceDisplay(card), kOps + s, color, true);
+    } else if (mods_.sourceTypeOf(s) == SourceType::Follower) {
+        paintFollowerTrace(c, followerDisplay(p), s, color);
     } else {
         // MIDI: what the newest voice gets from it, as a bar from the left (from the middle while it is bipolar, where
         // its depths swing both ways), and in numbers.
@@ -4313,6 +4363,45 @@ void View::paintSource(Canvas &c, float card, int s) {
             c.text({d.x, d.y + 2.0f, d.w - 12.0f, 16.0f}, text, kTextLabel, kDim, Align::Right);
     }
     // Under the display, the button that shows its modulations in the MODS view (a widget).
+}
+
+bool View::followInputOn(FollowInput input) const {
+    const int at = static_cast<int>(input) - static_cast<int>(FollowInput::OpA);
+    if (input == FollowInput::Out || input == FollowInput::Master)
+        return true;
+    if (at < kOps)
+        return value(paramIndex(at, OpParam::Enabled)) >= 0.5;
+    if (at < kOps + kFilters)
+        return value(paramIndex(at - kOps, FilterParam::Enabled)) >= 0.5;
+    return value(paramIndex(at - kOps - kFilters, ShaperParam::Enabled)) >= 0.5;
+}
+
+bool View::followerMoves(const Telemetry &t, int s) const {
+    if (mods_.sourceTypeOf(s) != SourceType::Follower)
+        return false;
+    const long input = std::lround(value(paramIndex(s, SourceParam::FollowInput)));
+    return t.voices > 0 || // and not once the audio has stopped in the tail
+           (input == static_cast<long>(FollowInput::Master) && t.fxTail && t.age < 0.5f);
+}
+
+void View::paintFollowerTrace(Canvas &c, Rect d, int s, Color color) {
+    // What the newest voice got from it over the last polls, the newest at the right, as a filled line from the
+    // bottom; a dashed line at full scale, and a dot at the newest point while it moves.
+    c.fillRect(d, kDisplayColor, kRadiusCard); // a display, as an LFO's
+    const Rect plot = d.inset(5.0f);
+    c.line({plot.x, plot.y}, {plot.right(), plot.y}, kFaint, 1.0f, true);
+    std::array<Point, kFollowTrace + 2> points;
+    for (int k = 0; k < kFollowTrace; ++k) {
+        const float level = followTrace_[s][(followHead_[s] + 1 + k) % kFollowTrace];
+        points[k] = {plot.x + plot.w * k / (kFollowTrace - 1), plot.bottom() - plot.h * level};
+    }
+    points[kFollowTrace] = {plot.right(), plot.bottom()};
+    points[kFollowTrace + 1] = {plot.x, plot.bottom()};
+    const bool on = mods_.sourceOn(s);
+    c.fillPolygon(points.data(), points.size(), (on ? color : kDim).alpha(0.22f));
+    c.polyline(points.data(), kFollowTrace, on ? color : kDim, 1.5f);
+    if (on && followerMoves(telemetry_, s))
+        c.fillCircle(points[kFollowTrace - 1], 2.5f, color);
 }
 
 // A switch's face: lit, a tint of `color` (`tint` strong) outlined in it; hot (under the mouse, say), the track's; else
@@ -4422,7 +4511,9 @@ void View::paintWidget(Canvas &c, const Widget &w) {
                            : field == FxParam::FlangerThroughZero ? tr(Str::SwitchThroughZero)
                            : isJoinSolo(w.param)                                                ? tr(Str::SwitchSolo)
                            : isKeyCurveParam(w.param)                                           ? tr(Str::SwitchExp)
-                                                                                               : tr(Str::SwitchAlways);
+                           : sourceFieldOf(w.param) == SourceParam::FollowRms
+                               ? tr(w.b == 1 ? Str::FollowRms : Str::FollowPeak)
+                               : tr(Str::SwitchAlways);
         // LFO switches take their LFO's color, effect switches the effects' color.
         Color color = kAccent;
         if (sourceOf(w.param) >= 0)
@@ -4705,6 +4796,19 @@ void View::paintWidget(Canvas &c, const Widget &w) {
             c.polyline(env, 5, ink, 1.4f);
         } else if (type == SourceType::Curve) { // its drawn shape, as an LFO's Custom was
             lfoShapeIcon(c, icon, LfoShape::Custom, ink);
+        } else if (type == SourceType::Follower) { // a wave dying away, its envelope traced over its peaks
+            Point wave[25], outline[7];
+            for (int k = 0; k < 25; ++k) {
+                const float x = static_cast<float>(k) / 24.0f;
+                const float swing = std::exp(-2.2f * x) * ((k % 4) < 2 ? 1.0f : -1.0f) * ((k % 2) ? 1.0f : 0.35f);
+                wave[k] = {l + (r - l) * x, (t + b) * 0.5f + swing * (b - t) * 0.45f};
+            }
+            for (int k = 0; k < 7; ++k) {
+                const float x = static_cast<float>(k) / 6.0f;
+                outline[k] = {l + (r - l) * x, (t + b) * 0.5f - std::exp(-2.2f * x) * (b - t) * 0.5f - 0.5f};
+            }
+            c.polyline(wave, 25, ink.alpha(0.6f), 1.0f);
+            c.polyline(outline, 7, ink, 1.4f);
         } else if (type == SourceType::Random) {
             const Point steps[] = {{l, t + 8.0f},  {l + 5.0f, t + 8.0f}, {l + 5.0f, t + 2.0f}, {l + 10.0f, t + 2.0f},
                                    {l + 10.0f, b}, {l + 14.0f, b},        {l + 14.0f, t + 5.0f}, {r, t + 5.0f}};
@@ -4923,9 +5027,11 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         else if (modeChoice)
             routeModeIcon(c, {w.rect.x + 16.0f, w.rect.center().y}, static_cast<RouteMode>(w.b),
                           selected ? listColor(w.param) : kDim);
+        // A Follower's inputs that are switched off show faintly, though they can be picked.
+        const bool off = isFollowInput(w.param) && !followInputOn(static_cast<FollowInput>(w.b));
         c.text({w.rect.x + 10.0f + indent, w.rect.y, w.rect.w - 20.0f - indent, w.rect.h},
-               listItemName(w.param, w.b, isModelList(w)),
-               kTextBody, !fits ? kFaint : hovered || selected ? kText : kDim, Align::Left, selected);
+               listItemName(w.param, w.b, isModelList(w)), kTextBody,
+               !fits || (off && !hovered) ? kFaint : hovered || selected ? kText : kDim, Align::Left, selected);
         break;
     }
     case Kind::EnvCurve: // its readout goes over the handles (paintEnvReadout())
@@ -5729,7 +5835,8 @@ void View::paintTooltip(Canvas &c) {
          hover_->kind != Kind::DynGrip && hover_->kind != Kind::DynZone && !(hover_->kind == Kind::Knob && dynKnobTip(hover_->param) != Str::Count) &&
          !(hover_->kind == Kind::MoreMenuItem && isMoreReset(hover_->a)) &&
          !(hover_->kind == Kind::ListButton &&
-           (isSlopeList(hover_->param) || isMidiInput(hover_->param) || isModelList(*hover_)))))
+           (isSlopeList(hover_->param) || isMidiInput(hover_->param) || isFollowInput(hover_->param) ||
+            isModelList(*hover_)))))
         return;
     // A source's handle tells how to use it only until it modulates something.
     const bool handle = hover_->kind == Kind::MacroHandle || hover_->kind == Kind::SourceHandle;
@@ -5923,6 +6030,12 @@ void View::paintTooltip(Canvas &c) {
                   : input == MidiInput::Pressure ? Str::TipMidiPressure
                                                  : Str::TipMidiSlide);
     }
+    else if (isFollowInput(param)) { // what it follows, and whether that is switched off
+        const auto input = static_cast<FollowInput>(std::lround(value(param)));
+        text = trf(followInputOn(input) ? Str::TipFollowInput : Str::TipFollowInputOff, {followInputName(input)});
+    }
+    else if (sourceFieldOf(param) == SourceParam::FollowRms)
+        text = tr(hover_->b == 1 ? Str::TipFollowRms : Str::TipFollowPeak);
     else if (param == paramIndex(GlobalParam::GlideAlways))
         text = tr(Str::TipGlideAlways);
     else

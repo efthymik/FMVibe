@@ -568,6 +568,11 @@ private:
     void paintSources(Canvas &c);
     void paintSource(Canvas &c, float card, int source);
     void paintEnvelope(Canvas &c, Rect r, int env, Color color, bool live) override;
+    // A Follower card's trace (see followTrace_), whether it moves along, the place holding one, and whether what a
+    // Follower follows is switched on (OUT and Master always are).
+    void paintFollowerTrace(Canvas &c, Rect r, int source, Color color);
+    bool followerMoves(const Telemetry &t, int source) const;
+    bool followInputOn(FollowInput input) const;
     // The values of the envelope handle `w` (hovered or dragged), at its display's top right over everything else.
     void paintEnvReadout(Canvas &c, const Widget &w);
     // What a filter's display reads (see filterdisplay.h): the params, where modulation takes them now and how far.
@@ -864,6 +869,12 @@ private:
         return macroOffsets_[index] + (telemetry_.fxTail ? telemetry_.modOffset[index] : 0.0f);
     }
     bool metering_ = false;                  // the output meter showed something when last polled
+    // Each Follower source's trace: what the newest voice got from it at the last kFollowTrace polls while notes
+    // played (and on the Master input, while the effects rang out), round a ring whose newest is at followHead_.
+    static constexpr int kFollowTrace = 64;
+    std::array<std::array<float, kFollowTrace>, kMaxSources> followTrace_{};
+    std::array<int, kMaxSources> followHead_{};
+    uint64_t followLoadsSeen_ = 0; // the patch loads the traces are from (see Controller::patchLoads())
     std::vector<Rect> changedAreas_;         // see changedAreas()
     // The output scope's level, following its spans' peaks (see followScopeLevel()), which its trace is drawn to (the
     // operator scope's is the inspector's).

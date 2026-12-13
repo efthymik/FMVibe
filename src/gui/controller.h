@@ -288,6 +288,7 @@ std::string sourceName(const UiLayout &layout, const Get &get, int source) {
                      : type == SourceType::Random   ? Str::SourceNameRandom
                      : type == SourceType::Midi     ? Str::SourceNameMidi
                      : type == SourceType::Curve    ? Str::SourceNameCurve
+                     : type == SourceType::Follower ? Str::SourceNameFollower
                                                     : Str::SourceNameLfo;
     return trf(name, {std::to_string(number)});
 }

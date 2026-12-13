@@ -37,9 +37,10 @@ FMVibe works in the spirit of classic and modern FM synthesizers. Its main featu
   Exp FM and Ring). Routes can be edited as a graph or a matrix, or set from one of the classic FM algorithms.
 - **Two filters and two shapers per voice**, which can be placed anywhere in the routing, fed back into themselves
   and each other, and used as modulators.
-- **Flexible modulation**: up to 32 sources (LFOs, envelopes, drawn curves, random and MIDI sources), plus eight
-  macros, the mod wheel, pitch bend, note pitch, velocity and the operators' outputs, which also give filter FM. Each
-  modulation has its own depth, curve, amount and an optional auxiliary source that scales it.
+- **Flexible modulation**: up to 32 sources (LFOs, envelopes, drawn curves, random and MIDI sources and envelope
+  followers), plus eight macros, the mod wheel, pitch bend, note pitch, velocity and the operators' outputs, which
+  also give filter FM. Each modulation has its own depth, curve, amount and an optional auxiliary source that scales
+  it.
 - **Effects**: up to 32 effects from 17 types, in a chain that can be split into frequency bands.
 - **A step sequencer** with a piano roll, four patterns per preset and automation curves.
 - **Presets** with a browser, categories, favorites and search, and a library of factory presets.
@@ -649,9 +650,9 @@ as a filter's.
 
 ### Concepts
 
-- **Sources**: LFOs, envelopes, Curve, Random and MIDI sources (up to 32 in total, added in the modulation panel),
-  plus eight **macros**, the **Mod Wheel**, **Pitch Bend**, **Note**, **Velocity** and the six operators' outputs
-  (**Op A** to **Op F**), which are always there.
+- **Sources**: LFOs, envelopes, Curve, Random, MIDI and Follower sources (up to 32 in total, added in the modulation
+  panel), plus eight **macros**, the **Mod Wheel**, **Pitch Bend**, **Note**, **Velocity** and the six operators'
+  outputs (**Op A** to **Op F**), which are always there.
 - **Slots**: each source has 16 slots. A slot connects the source to one target with a depth.
 - **Targets**: any continuous control. That includes knobs, route amounts, operator outputs, effect controls,
   other sources' controls, macro knobs and other modulations' depths.
@@ -667,12 +668,12 @@ as a filter's.
   at 0 silences it, at 0 % the aux does nothing.
 - **Bypass**: switches a single modulation off, keeping its settings.
 
-New sources start as follows: LFOs, Random sources, Pitch Bend and the operators are bipolar; envelopes, Curve and
-MIDI sources, macros, the Mod Wheel, Note and Velocity are unipolar.
+New sources start as follows: LFOs, Random sources, Pitch Bend and the operators are bipolar; envelopes, Curve,
+MIDI and Follower sources, macros, the Mod Wheel, Note and Velocity are unipolar.
 
-LFOs, envelopes, Note, Velocity, Pitch Bend and the operators run **per voice**, so each note has its own
-modulation. Macros and the Mod Wheel act on all voices at once. Because the effects are shared by all voices, when
-per-voice sources modulate effects, they follow the most recently played note.
+LFOs, envelopes, Followers, Note, Velocity, Pitch Bend and the operators run **per voice**, so each note has its own
+modulation. Macros, the Mod Wheel and Followers on the **Master** input act on all voices at once. Because the effects
+are shared by all voices, when per-voice sources modulate effects, they follow the most recently played note.
 
 ### Assigning modulation
 
@@ -711,11 +712,12 @@ recent note. With no notes playing, it shows where the macros and mod wheel take
 
 ### The modulation panel
 
-**+ Source** in the panel's title row opens the list of source types (Envelope, LFO, Curve, Random, MIDI); beside it,
-a count shows how many sources are used (for example 4/32). The dashed **Add Source** card after the last card opens
-the same list. Four cards show at a time.
+**+ Source** in the panel's title row opens the list of source types (Envelope, LFO, Curve, Random, Follower, MIDI);
+beside it, a count shows how many sources are used (for example 4/32). The dashed **Add Source** card after the last
+card opens the same list. Four cards show at a time.
 
-Sources are numbered by type in the order they appear ("LFO 2", "Env 1", "Curve 1", "Random 1", "MIDI 1").
+Sources are numbered by type in the order they appear ("LFO 2", "Env 1", "Curve 1", "Random 1", "Follower 1",
+"MIDI 1").
 
 **A card's title row** holds the handle and the name at the left, and a fold chevron, a power switch and an **×** at the
 right. The fold chevron shows while the mouse is over the card (on a touchscreen, always).
@@ -837,6 +839,29 @@ A MIDI source follows incoming MIDI. Its **Input** list chooses:
   rests in the middle, so as a bipolar source it moves nothing at rest.
 
 **Slew** (1 ms–10 s) smooths the input. The display shows the current value.
+
+### Follower
+
+A Follower is an envelope follower: it turns how loud a sound is into modulation. Each voice has its own, which follows
+that voice's sound. On the **Master** input, one Follower follows the plugin's output for all voices.
+
+- **Input**: what it listens to. **OUT** (default) is the voice's output, before the effects. **A** to **F** is an
+  operator's output after its envelope and before its Pan and Out, so an operator used only as a modulator can be
+  followed too. **Filter 1**, **Filter 2**, **Shaper 1** and **Shaper 2** take a filter's or a shaper's output.
+  **Master** is the plugin's output, after the effects and Volume. Inputs that are switched off are listed faintly; you
+  can still pick them, but they give nothing until switched on.
+- **PEAK** | **RMS**: follows the peaks (default) or the average level. Both read a full-scale sine as 100 %.
+- **Attack** and **Release**: how fast it rises and falls, 0 ms to 10 s. A new Follower starts at 5 ms and 150 ms.
+- **Gain**: −36 to +36 dB before the output is limited to 0–100 %. Raise it to follow quiet sounds.
+- **Low Cut**: a high-pass filter in front of the follower, Off (default) or up to 5 kHz, so it follows only the upper
+  part of the sound. Double-click the knob to set it back to Off.
+
+The display traces the most recent note's level over about the last second.
+
+Each new note starts its Follower at 0; a legato note carries it on. On **Master**, the Follower does not restart with
+new notes, and it continues while the effects ring out. A Follower can modulate what it listens to, for example the
+level of the operator it follows. It responds about a millisecond late, so with very short times and a large depth such
+a loop can fluctuate slightly.
 
 ### Macros
 

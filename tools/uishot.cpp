@@ -13336,6 +13336,182 @@ void testModsMoveDepth(const std::filesystem::path &dir, Renderer &renderer) {
           "a removed modulation takes what modulated its depth with it, in one undo step");
 }
 
+// A Follower source from + SOURCE's list (after Envelope): its card holds its input's list button and Peak | RMS on
+// the top row, Attack, Release, Gain and Low Cut in a row under them and its trace across the card (see
+// detail::followerInputButton() and on). It starts on OUT at 5 ms and 150 ms. Its list picks C and Filter 1, undoably;
+// RMS and Peak set its detector; the wheel turns Gain and Low Cut, a double-click putting Low Cut back to Off. Its
+// trace moves with what the newest voice gets from it, repainting its card alone, as a whole paint would; it stands
+// still once no notes play, and starts empty for another Follower added in its place and for another patch loaded (with
+// what the voices put out last, the patch before's, left out of it). Its list is level with a MIDI card's and an LFO
+// card's, and its trace ends where their displays do. Folded, it reads FLW 1; the MODS view and the host call it
+// Follower 1.
+void testFollowerSource(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    click(view, detail::sourceMenuButton().center());
+    view.mouseMove(sourceMenuEntry(SourceType::Follower), {});
+    const bool listShot = renderer.save(view, dir / "11p-source-menu-follower.png");
+    click(view, sourceMenuEntry(SourceType::Follower));
+    const bool added = model.value(paramIndex(0, SourceParam::Type)) == static_cast<double>(SourceType::Follower) &&
+                       model.value(paramIndex(0, SourceParam::FollowInput)) == static_cast<double>(FollowInput::Out) &&
+                       model.value(paramIndex(0, SourceParam::Attack)) == normFromEnvTime(0.005) &&
+                       model.value(paramIndex(0, SourceParam::Release)) == normFromEnvTime(0.15);
+    view.mouseMove({600.0f, 328.0f}, {});
+    const bool cardShot = renderer.save(view, dir / "11q-follower-card.png");
+    check(listShot && added && cardShot, "+ SOURCE adds a Follower on OUT, answering in 5 ms and letting go over 150 ms");
+
+    const Rect card = detail::sourceCard(0.0f);
+    const Rect button = detail::followerInputButton(card);
+    const int input = paramIndex(0, SourceParam::FollowInput);
+    const int count = static_cast<int>(FollowInput::Count);
+    auto entry = [&](FollowInput which) {
+        return detail::listMenuItem(button, count, static_cast<int>(which), detail::kFollowerInputRow).center();
+    };
+    click(view, button.center());
+    view.mouseMove(entry(FollowInput::OpC), {});
+    const bool inputListShot = renderer.save(view, dir / "11r-follower-input-list.png");
+    click(view, entry(FollowInput::OpC));
+    const bool onC = model.value(input) == static_cast<double>(FollowInput::OpC);
+    click(view, button.center());
+    click(view, entry(FollowInput::Filter1));
+    const bool onFilter = model.value(input) == static_cast<double>(FollowInput::Filter1);
+    view.undo();
+    const bool undone = model.value(input) == static_cast<double>(FollowInput::OpC);
+    view.undo();
+    check(inputListShot && onC && onFilter && undone && model.value(input) == static_cast<double>(FollowInput::Out),
+          "a Follower card's input list picks an operator and a filter, undoably");
+
+    // Its last entry, Master: in the list and inside the editor with the keyboard strip collapsed too, its shortest.
+    auto pickMaster = [&](const char *name) {
+        click(view, button.center());
+        view.mouseMove(entry(FollowInput::Master), {});
+        const bool shot = renderer.save(view, dir / name);
+        const bool inside = detail::listMenu(button, count, detail::kFollowerInputRow).bottom() <= view.height();
+        click(view, entry(FollowInput::Master));
+        const bool picked = model.value(input) == static_cast<double>(FollowInput::Master);
+        view.undo();
+        return shot && inside && picked && model.value(input) == static_cast<double>(FollowInput::Out);
+    };
+    const bool tall = pickMaster("11r-follower-input-list-master.png");
+    model.ui.keysCollapsed = true;
+    view.poll();
+    const bool shortest = pickMaster("11r-follower-input-list-master-short.png");
+    model.ui.keysCollapsed = false;
+    view.poll();
+    check(tall && shortest, "a Follower card's input list picks Master, with the keyboard strip collapsed too");
+
+    const int rms = paramIndex(0, SourceParam::FollowRms);
+    click(view, detail::followerModeButton(card, 1).center());
+    const bool onRms = model.value(rms) == 1.0;
+    click(view, detail::followerModeButton(card, 0).center());
+    check(onRms && model.value(rms) == 0.0, "a Follower card's Peak | RMS sets its detector");
+
+    const int gain = paramIndex(0, SourceParam::FollowGain), lowCut = paramIndex(0, SourceParam::FollowLowCut);
+    view.wheel(detail::followerKnob(card, 2), 3.0f, {});
+    view.wheel(detail::followerKnob(card, 3), 3.0f, {});
+    const bool turned = model.value(gain) > 0.0 && model.value(lowCut) > 0.0;
+    doubleClick(view, detail::followerKnob(card, 3));
+    check(turned && model.value(lowCut) == 0.0,
+          "a Follower card's Gain and Low Cut knobs turn, and a double-click puts Low Cut back to Off");
+
+    // Its trace, as the newest voice's level goes up: drawn higher across the display, repainting the card alone.
+    auto sameArea = [](Rect a, Rect b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; };
+    const Rect display = detail::followerDisplay(card);
+    const Point high{display.right() - 5.0f, display.y + 8.0f}; // in its dot, once loud
+    model.live.voices = 1;
+    model.live.sources[0] = 0.0f;
+    view.mouseMove({600.0f, 328.0f}, {});
+    for (int i = 0; i < 80; ++i) // a trace along the bottom
+        view.poll();
+    renderer.save(view, dir / "11s-follower-trace-quiet.png");
+    const uint32_t quiet = renderer.pixel(high);
+    model.live.sources[0] = 0.9f;
+    const bool polled = view.poll();
+    const bool alone = view.changedAreas().size() == 1 && sameArea(view.changedAreas()[0], card);
+    bool repainted = true;
+    for (const Rect &area : view.changedAreas())
+        repainted = renderer.repaint(view, area) && repainted;
+    const std::vector<uint32_t> part = renderer.image();
+    const bool traceShot = renderer.save(view, dir / "11t-follower-trace.png");
+    const std::vector<uint32_t> full = renderer.image();
+    const uint32_t loud = renderer.pixel(high);
+    std::printf("follower trace: top right %06x -> %06x\n", quiet, loud);
+    check(polled && alone && repainted && traceShot && part == full && loud != quiet,
+          "a Follower's trace follows the newest voice, repainting its card alone as a whole paint would");
+
+    // Whose trace it is: a loud one stays as its notes end, and is gone for the next Follower and the next patch.
+    const Point middle{display.center().x, display.y + 12.0f};
+    auto shows = [&](const char *name) {
+        renderer.save(view, dir / name);
+        return renderer.pixel(middle);
+    };
+    auto playLoud = [&] {
+        model.live.voices = 1;
+        model.live.sources[0] = 0.9f;
+        for (int i = 0; i < 80; ++i)
+            view.poll();
+    };
+    auto endNotes = [&] {
+        model.live = Telemetry{};
+        view.poll();
+    };
+    const uint32_t empty = shows("11t-follower-trace-empty.png"); // quiet there but for the newest poll
+    playLoud();
+    endNotes();
+    const uint32_t stays = shows("11t-follower-trace-stays.png");
+    click(view, detail::sourceRemove(0.0f).center());
+    view.poll();
+    const bool removed = model.value(paramIndex(0, SourceParam::Type)) == static_cast<double>(SourceType::None);
+    click(view, detail::sourceMenuButton().center());
+    click(view, sourceMenuEntry(SourceType::Follower));
+    view.mouseMove({600.0f, 328.0f}, {});
+    view.poll();
+    const bool again = model.value(paramIndex(0, SourceParam::Type)) == static_cast<double>(SourceType::Follower);
+    const uint32_t another = shows("11t-follower-trace-another.png");
+    playLoud();
+    const uint32_t loudAgain = shows("11t-follower-trace-loud.png");
+    model.clearHistory(); // as a preset loaded has it: here one holding a Follower in the same place
+    const bool loadSeen = view.poll();
+    endNotes();
+    const uint32_t loaded = shows("11t-follower-trace-loaded.png");
+    std::printf("follower trace: empty %06x, notes ended %06x, another %06x, loud %06x, loaded %06x\n", empty, stays,
+                another, loudAgain, loaded);
+    check(removed && again && loadSeen && stays != empty && another == empty && loudAgain == stays && loaded == empty,
+          "a Follower's trace stays as its notes end, and starts empty for another Follower in its place and another "
+          "patch");
+    // On Master, it goes on moving through the effects' tail, and stands still once that is over; on OUT it doesn't.
+    auto movesInTail = [&](FollowInput which) {
+        model.values[input] = static_cast<double>(which);
+        model.clearHistory(); // an empty trace
+        view.poll();
+        model.live = Telemetry{};
+        model.live.fxTail = true;
+        model.live.sources[0] = 0.9f;
+        for (int i = 0; i < 80; ++i)
+            view.poll();
+        return shows(which == FollowInput::Master ? "11t-follower-trace-tail.png" : "11t-follower-trace-no-tail.png");
+    };
+    const uint32_t tailOnOut = movesInTail(FollowInput::Out), tailOnMaster = movesInTail(FollowInput::Master);
+    endNotes();
+    const uint32_t overStays = shows("11t-follower-trace-tail-over.png");
+    model.values[input] = static_cast<double>(FollowInput::Out);
+    view.poll();
+    std::printf("follower trace: in the tail on OUT %06x, on Master %06x, then %06x\n", tailOnOut, tailOnMaster,
+                overStays);
+    check(tailOnOut == empty && tailOnMaster == stays && overStays == stays,
+          "a Follower's trace goes on through the effects' tail on Master, and not on OUT");
+    check(button.y == detail::lfoShapeButton(0.0f).y && button.y == detail::midiInputButton(card).y &&
+              display.bottom() == detail::sourceDisplay(0.0f).bottom(),
+          "a Follower card's list is level with the other source cards' and its trace ends where their displays do");
+
+    auto get = [&](int index) { return model.value(index); };
+    const bool named = gui::sourceName(model.layout(), get, 0) == trf(Str::SourceNameFollower, {"1"});
+    click(view, detail::cardFold(card).center());
+    view.mouseMove({600.0f, 328.0f}, {});
+    const bool foldShot = renderer.save(view, dir / "11u-follower-folded.png");
+    check(named && foldShot, "a Follower is named Follower 1, and folds to a strip");
+}
+
 // Modulations added in the MODS view: the row after the last adds an empty one and opens its source's menu; picking
 // a source leaves it empty, waiting for a target, and picking a target then makes it a modulation of that source,
 // each an undo step. The target menu's Global offers no Mod Wheel. An empty row's x removes it. With no
@@ -19044,6 +19220,7 @@ void run(const std::filesystem::path &dir, float scale) {
     testModsOpSource(dir, renderer);
     testOpNameHandle(dir, renderer);
     testNewSources(dir, renderer);
+    testFollowerSource(dir, renderer);
     testMods(dir, renderer);
     testModsManyLfos(dir, renderer);
     testSeq(dir, renderer);

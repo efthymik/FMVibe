@@ -329,8 +329,8 @@ What the plugin does and how its editor works, in full. Building and installing 
   somewhere (a shaper feeding only itself goes nowhere; one feeding a shaper that goes somewhere does).
 - **Modulation**: up to 32 sources, any mix of LFOs (sine, triangle, saw or square; 0.02–100 Hz,
   and at the Rate knob's bottom 0 Hz, where an LFO stands still at its Phase), mod envelopes (AHDSR, starting at full sustain and with an operator's 15 ms release; times as an
-  operator's envelope has them), Curve sources (LFOs of a drawn shape), and two that follow what a note or the
-  controller brings:
+  operator's envelope has them), Curve sources (LFOs of a drawn shape), Followers (how loud the voice's own sound
+  is), and two that follow what a note or the controller brings:
   - **Curve**: an LFO of a shape drawn from points (see below), with everything an LFO has (Rate or a synced note
     value, the clock modes, anchoring, Phase) but the shape list, and a loop region and a fifth clock mode,
     **Sustain**, of its own (see below). It starts unipolar, where an LFO starts bipolar.
@@ -357,6 +357,32 @@ What the plugin does and how its editor works, in full. Building and installing 
     member channel), resting in the middle until some comes: bipolar, it moves nothing at rest. It follows its
     input through **Slew**, a time constant from 1 ms (all but at once, to begin with) to 10 s, starting each note
     where its input is.
+  - **Follower**: an envelope follower. In each voice, it follows how loud that voice's own sound is at its
+    **Input**: **OUT** (to begin with: the voice's sum that goes on to the effects, both sides), an operator's output
+    (**A**–**F**: after its envelope, before its Pan and Out, so one that only modulates can be followed too), or a
+    filter's or a shaper's (**Filter 1**, **Filter 2**, **Shaper 1**, **Shaper 2**: after its Mix, before its Out), or
+    **Master**, what the synth puts out after the effects and Volume (below). An input that is switched off puts out
+    nothing. It measures each 32-sample block's **Peak** (to begin with) or
+    **RMS** (times √2, so a sine reads the same either way) at the voice's own rate, oversampled, after a 12 dB
+    high-pass at **Low Cut** (Off, to begin with, up to 5 kHz) so it can follow what is above it, times its **Gain**
+    (−36 to +36 dB, 0 to begin with), held to 0–100 % (full scale, an operator at its full level, is 100 %). It moves
+    toward that level once a block, through **Attack** while it is louder and **Release** while it is quieter (an
+    envelope's times, 0 ms to 10 s; a new Follower starts at 5 ms and 150 ms), alike at every oversampling factor.
+    The sources run before the sound in each block, so it hears the block before: 32 to 64 samples late (under
+    1.5 ms at 44.1 kHz), plus its Attack. A Follower modulating what it follows (its own operator's level, say) is a
+    loop with that block in it: it stays within its range, and at short times and a large depth it can wobble at
+    about the block rate. A new note's voice starts it at 0; a note taking over a voice that sounds (mono, legato)
+    carries it on, as does one joining a held note in poly legato, from the held voice's. Once a voice's sound is
+    over, it falls by its Release; it doesn't keep a released voice running, as a mod envelope does. Through the
+    newest voice it reaches the effects, as the other sources do, and once the last voice has ended its modulation
+    of them keeps the value it last gave while they ring out. On **Master**, there is one for every voice, since they
+    all hear the same: a new note takes it where it stands, its own fields take the newest voice's modulation, it
+    measures at the host's rate, both sides, and once the last voice has ended it goes on following the effects as
+    they ring out, moving what it modulates of them (a reverb ducked while it is loud comes up as its tail falls). Its
+    loop goes through the effects and Volume, a block late too, and stays within its range likewise. The CLAP plugin
+    asks the host to go on processing until it has fallen (below -80 dB), so that it doesn't stand still with the
+    next note starting from there, and a patch loaded starts it at 0. A Follower that is switched off measures
+    nothing, so it costs nothing. It starts unipolar.
   A new Random source starts bipolar, as an LFO does, and a MIDI source unipolar. The browser demo takes no MIDI, so there a MIDI source stays at 0. A new
   instance has none; each one added starts
   switched on, and a source that is switched off stands still and modulates nothing, but keeps its targets. Each
@@ -400,8 +426,9 @@ What the plugin does and how its editor works, in full. Building and installing 
   LFO on a filter after a long reverb keeps sweeping the reverb's tail: a Free or Anchor LFO along its shared clock,
   a Retrigger or One-Shot one carrying on from where the voice left it (a Curve in Sustain, let go with its voice,
   playing on to its curve's end), its own params as every voice has them
-  (what is set, with the host's and the macros' modulation); the other sources' modulations keep what they last
-  gave. Once the effects have put out silence (below -100 dB) for a second, the effects' params go back to their
+  (what is set, with the host's and the macros' modulation), and a Follower on Master following the tail itself; the
+  other sources' modulations keep what they last gave. Once the effects have put out silence (below -100 dB) for a
+  second, the effects' params go back to their
   knobs, where nothing is heard, and a new note takes over from its first block. The voice itself still ends, and
   reports its note's end, as it did. Meanwhile an LFO that modulates the effects this way shows running on its card,
   its dot moving along as it did under the note (a Random source's glides too), until the tail stops.
@@ -1884,7 +1911,7 @@ what it started goes on.
       the source and the target show a chevron after their names. A click on the source or the target opens a
       cascading menu, the next level opening beside
       an entry under the mouse. The source's lists the sources by category (LFOs, the Random and Curve sources among them, Envelopes,
-      Note & MIDI for the MIDI sources, Macros, Keyboard:
+      the Followers among them, Note & MIDI for the MIDI sources, Macros, Keyboard:
       Note, Velocity, Mod Wheel and Pitch Bend, and Operators: Op A to Op F; a category of more than 16 sources, and the
       target's Modulation, go on in a second column of about as many beside the first); picking one moves the modulation there, into a free slot, with its depth,
       curve, Amount, aux and bypass, as one undo step; it then swings as its new source does. What modulates its depth
@@ -2320,15 +2347,25 @@ what it started goes on.
   Pressure or Slide, where an LFO's shape is; its tooltip says what the input follows), and right of it its CC stepper
   (while its input is a controller) and Slew; under them, both cards'
   display is a bar of what the newest voice gets now (from the middle while the source is bipolar), with its value.
+  A Follower card has its input's list (OUT, A to F, Filter 1 and 2, Shaper 1 and 2, Master; those switched off
+  listed faintly, though they can be picked; its tooltip says what the input follows, and whether it is off) and right
+  of it **PEAK** | **RMS**; under them its **Attack**, **Release**, **Gain** and **Low Cut** knobs in a row, as an
+  envelope card's (a double-click puts Low Cut back to Off); and under those a trace across the card of what the
+  newest voice got from it over about the last second, filled from the bottom under a dashed line at full scale, a
+  dot at its newest point while notes play. It moves with each poll while notes play (on Master, while the effects
+  ring out too), repainting its card alone, stands still while none do, and starts empty for another Follower in its
+  place and for another patch (`Controller::patchLoads()`). Its list, level with the other cards' and longer than the
+  panel, reaches on over the keyboard strip, its rows a little lower than other lists' so that it ends inside the
+  editor with the strip collapsed too.
   Below, the sources' cards show four at a time, and after the last one, while there is room for more, a dashed
   card with a plus, **Add Source**, as tall as the cards, opens the list of source types at the mouse, moved back
   inside the editor where it would reach past an edge (Envelope, LFO, Curve,
-  Random and MIDI, each with a small picture of what it puts out); a pick adds one, and a click elsewhere closes
+  Random, Follower and MIDI, each with a small picture of what it puts out); a pick adds one, and a click elsewhere closes
   the list. With more than fit, the scrollbar under them (thinner while the mouse is away from it, like every
   scrollbar in the editor: the effects', the MODS view's, the I/O tab's, a pill's list's, the SEQ view's roll's and
   the preset browser's and Save dialog's) or the mouse wheel over the panel scrolls them smoothly, and a drag with the middle button held drags
   them along. Sources are numbered by type in the order they show ("LFO 2", "Curve 1", "Env 1", "Random 1",
-  "MIDI 1").
+  "Follower 1", "MIDI 1").
   - Drag a card by its title (anywhere in the row but its handle and buttons) to move it along; held at either end of the row, it scrolls the row along that way. A faint image of it follows the mouse anywhere, over the other panels too, and only its outline shows where it would land; the other cards make room only once the mouse is clear of the card's own place, where the mouse is.
     With Ctrl held as it starts to move, it carries a copy instead, as Duplicate makes one (no targets), which
     stays right after the original while the mouse is over it and lands where it is let go of: one undo step.
@@ -2353,7 +2390,7 @@ what it started goes on.
   - The chevron left of the power switch folds the card to a narrow strip, as on the effects and as wide as theirs
     (the handle as far in from the card's edge as an effect's icon, so it stays put): the handle, a grip
     to drag it by, the switch and ×, then the name, which unfolds it: its letters down the strip and its number
-    across (a Random source's shortened to RND, a Curve source's to CRV).
+    across (a Random source's shortened to RND, a Curve source's to CRV, a Follower's to FLW).
   - Each source has a colored handle in its card's title row. Drag it onto any knob, wire label
     or matrix cell; a filter's cutoff is the classic target. Held near the left or right end of the modulation
     panel or the effects chain, it scrolls those cards that way, faster nearer the edge, so a knob on a card out of
@@ -3047,7 +3084,7 @@ switched off and on again, say) allocates the voices again and ends the notes pl
 next block. A VST3 host stopping processing ends them too, unless a restart was asked for: then they end only if
 processing starts again without it.
 
-Hosts are given 2,069 of FMVibe's 52,544 parameters: the globals, the operators, the matrix and the routes' modes,
+Hosts are given 2,069 of FMVibe's 52,672 parameters: the globals, the operators, the matrix and the routes' modes,
 the filters, the shapers, the macros' knobs, the note source's, the mod wheel's, velocity's, the pitch bend's and the
 operators' own as sources, and every modulation's depth and Amount (16 slots for each of the 50 sources, used or not). The rest are set in the editor only:
 the effects, the LFOs', envelopes' and other sources' own knobs, what each modulation targets and its aux, curve and

@@ -240,9 +240,20 @@ enum class ShaperParam {
 // CC 74 on an MPE member channel), resting in the middle.
 // It follows that through Slew, a time constant (at its least, 1 ms, all but at once). Both are unipolar unless
 // their Bipolar is on, which swings their depths across the set value as a bipolar LFO's (see sourceBipolar()).
-enum class SourceType { None, Lfo, Env, Random, Midi, Curve, Count };
+// Follower, added last, is an envelope follower: per voice, it follows how loud the voice's own audio is at the input
+// its FollowInput picks (see FollowInput), through Attack and Release (an envelope's fields, its times there), times
+// its FollowGain, held to 0..1. It measures each block's peak (or, with FollowRms, its RMS, times sqrt(2) so a sine
+// reads alike) at the voice's own rate, after a 12 dB high-pass at FollowLowCut (none at its bottom), and moves toward
+// it once a block, at the host rate: it hears the block before. Unipolar unless its Bipolar is on, as Random and Midi.
+// On the Master input, it is one for every voice, and goes on while the effects ring out.
+enum class SourceType { None, Lfo, Env, Random, Midi, Curve, Follower, Count };
 // What a Midi source follows. Stored in projects by number: only append.
 enum class MidiInput { Cc, Pressure, Slide, Count };
+// What a Follower source follows: the voice's sum that goes on to the effects (OUT), an operator's output (after its
+// envelope, before its Pan and Out), or a filter's or a shaper's (after its Mix, before its Out); or, apart from any
+// voice, what the synth puts out after the effects and Volume (Master), which one Follower follows for every voice.
+// Stored in projects by number: only append.
+enum class FollowInput { Out, OpA, OpB, OpC, OpD, OpE, OpF, Filter1, Filter2, Shaper1, Shaper2, Master, Count };
 // After Type and Enabled come kSlots (target, amount) pairs. A slot's target
 // param holds the id + 1 of the param it modulates (0 = unused); its amount is
 // -1..1 of that param's range. A synced LFO runs at a note value (Division) of
@@ -302,6 +313,11 @@ enum class SourceParam {
     LoopEnd,
     CurveSlew, // a Curve's: what it puts out lags behind its curve, Off at 0 (see Synth::curveSlew())
     Global,    // an LFO's, a Random's and a Curve's: one clock all voices share, every note restarting it (see lfoGlobal())
+    // A Follower's (see SourceType), which also uses Attack, Release and Bipolar.
+    FollowInput,  // see FollowInput
+    FollowGain,   // dB
+    FollowRms,    // off: peak
+    FollowLowCut, // the high-pass in front of it: 0 is off, else on the cutoff curve (see cutoffOrOffHz())
     Count
 };
 // A freeform LFO shape, one per source: PointCount points, then
@@ -1015,6 +1031,8 @@ constexpr int kMaxDisperserStretch = 64; // at 48 kHz: the disperser's copies 75
 constexpr double kMaxWidenerHighPass = 2000.0; // Hz, the top of the widener's Cutoff knob
 constexpr double kMaxUtilityWidth = 2.0;       // the utility's Width at its top: the sides twice as loud
 constexpr double kMaxUtilityMonoBass = 500.0;  // Hz, the top of the utility's Mono Bass knob
+constexpr double kMaxFollowLowCut = 5000.0;    // Hz, the top of a Follower source's Low Cut knob
+constexpr double kMinFollowGainDb = -36.0, kMaxFollowGainDb = 36.0; // a Follower source's Gain
 // The utility's Gain knob (0..1) as a gain: its cube, scaled so the top is kMaxUtilityGainDb, so 0 is silence, the
 // middle about -6 dB and 0.63 0 dB (where it starts), the knob turning evenly through what is heard.
 // utilityGainNorm() is the knob for a gain.
@@ -1355,7 +1373,15 @@ constexpr bool sourceFieldUsedBy(SourceParam f, SourceType t) {
     case SourceParam::MidiInput:
         return t == SourceType::Midi;
     case SourceParam::Bipolar:
-        return t == SourceType::Random || t == SourceType::Midi;
+        return t == SourceType::Random || t == SourceType::Midi || t == SourceType::Follower;
+    case SourceParam::Attack:
+    case SourceParam::Release:
+        return t == SourceType::Env || t == SourceType::Follower;
+    case SourceParam::FollowInput:
+    case SourceParam::FollowGain:
+    case SourceParam::FollowRms:
+    case SourceParam::FollowLowCut:
+        return t == SourceType::Follower;
     case SourceParam::CurveSustain:
     case SourceParam::LoopStart:
     case SourceParam::LoopEnd:
@@ -1891,15 +1917,19 @@ constexpr Section kSections[] = {
 };
 
 // Sources had kFirstSlots slots at first. Their fields keep the ids they had
-// then, from 2800 on, and the slots added later have ids of their own, from 6000 on. So for the first kFirstSources
-// places: those added later have every field from 58000 on (see kSplitSections).
+// then, from 2800 on, and the slots added later have ids of their own, from 6000 on. The fields added once the 40
+// from 2800 on had run out (a Follower's past its Input) have ids of their own, from 85000 on. So for the first
+// kFirstSources places: those added later have every field from 58000 on (see kSplitSections).
 constexpr int kFirstSlotsEnd = static_cast<int>(SourceParam::Slots) + 2 * kFirstSlots; // first later slot field
 constexpr int kLaterSlotFields = 2 * (kSlots - kFirstSlots);
-constexpr int kSourceFields = kSourceParamCount - kLaterSlotFields; // the fields with ids from 2800 on
 constexpr clap_id kSourceIdBase = 2800, kSourceIdStride = 40;
 constexpr clap_id kLaterSlotIdBase = 6000, kLaterSlotIdStride = 30;
-static_assert(kSourceFields <= static_cast<int>(kSourceIdStride) &&
-              kLaterSlotFields <= static_cast<int>(kLaterSlotIdStride));
+constexpr clap_id kSourceRestIdBase = 85000, kSourceRestIdStride = 20;
+// The fields with ids from 2800 on, and those past them, from 85000 on.
+constexpr int kSourceFields = std::min(kSourceParamCount - kLaterSlotFields, static_cast<int>(kSourceIdStride));
+constexpr int kSourceRestFields = kSourceParamCount - kLaterSlotFields - kSourceFields;
+static_assert(kLaterSlotFields <= static_cast<int>(kLaterSlotIdStride) &&
+              kSourceRestFields <= static_cast<int>(kSourceRestIdStride));
 
 // Sections whose fields ran out of room: a block's fields have ids in one range after another, the first `fields` of
 // them from the first range's `base` on, `stride` a block, the next from the second's, and so on; the last range takes
@@ -1965,8 +1995,11 @@ constexpr clap_id idOfIndex(int index) {
         const int later = field - ids::kFirstSlotsEnd; // among the later slots' fields
         if (later >= 0 && later < ids::kLaterSlotFields)
             return ids::kLaterSlotIdBase + static_cast<clap_id>(source) * ids::kLaterSlotIdStride + later;
-        return ids::kSourceIdBase + static_cast<clap_id>(source) * ids::kSourceIdStride +
-               static_cast<clap_id>(later < 0 ? field : field - ids::kLaterSlotFields);
+        const int at = later < 0 ? field : field - ids::kLaterSlotFields; // among the fields that aren't slots
+        if (at >= ids::kSourceFields)
+            return ids::kSourceRestIdBase + static_cast<clap_id>(source) * ids::kSourceRestIdStride +
+                   static_cast<clap_id>(at - ids::kSourceFields);
+        return ids::kSourceIdBase + static_cast<clap_id>(source) * ids::kSourceIdStride + static_cast<clap_id>(at);
     }
     for (const ids::Section &s : ids::kSections) {
         const int local = index - s.firstIndex;
@@ -2005,6 +2038,13 @@ constexpr int indexOfId(clap_id id) {
         const int field = static_cast<int>((id - ids::kLaterSlotIdBase) % ids::kLaterSlotIdStride);
         return field < ids::kLaterSlotFields ? kSourceBase + source * kSourceParamCount + ids::kFirstSlotsEnd + field
                                              : -1;
+    }
+    if (id >= ids::kSourceRestIdBase && id < ids::kSourceRestIdBase + kFirstSources * ids::kSourceRestIdStride) {
+        const int source = static_cast<int>((id - ids::kSourceRestIdBase) / ids::kSourceRestIdStride);
+        const int field = static_cast<int>((id - ids::kSourceRestIdBase) % ids::kSourceRestIdStride);
+        return field < ids::kSourceRestFields ? kSourceBase + source * kSourceParamCount + ids::kLaterSlotFields +
+                                                    ids::kSourceFields + field
+                                              : -1;
     }
     for (const ids::Section &s : ids::kSections) {
         if (id < s.base || id >= s.base + static_cast<clap_id>(s.blocks) * s.stride)
@@ -2157,6 +2197,12 @@ static_assert(idOfIndex(paramIndex(0, SourceParam::Type)) == 2800 &&
                   idOfIndex(paramIndex(kFirstSources - 1, SourceParam::LoopEnd)) == 3436 &&
                   idOfIndex(paramIndex(0, SourceParam::CurveSlew)) == 2837 &&
                   idOfIndex(paramIndex(kFirstSources - 1, SourceParam::CurveSlew)) == 3437 &&
+                  idOfIndex(paramIndex(0, SourceParam::Global)) == 2838 &&
+                  idOfIndex(paramIndex(0, SourceParam::FollowInput)) == 2839 &&
+                  idOfIndex(paramIndex(kFirstSources - 1, SourceParam::FollowInput)) == 3439 &&
+                  idOfIndex(paramIndex(0, SourceParam::FollowGain)) == 85000 &&
+                  idOfIndex(paramIndex(0, SourceParam::FollowLowCut)) == 85002 &&
+                  idOfIndex(paramIndex(kFirstSources - 1, SourceParam::FollowLowCut)) == 85302 &&
                   idOfIndex(slotTargetIndex(0, kFirstSlots)) == 6000 &&
                   idOfIndex(slotAmountIndex(kFirstSources - 1, kSlots - 1)) == 6473,
               "source param ids moved");
@@ -2283,6 +2329,8 @@ static_assert(idOfIndex(paramIndex(kFirstSources, SourceParam::Type)) == 58000 &
                   idOfIndex(paramIndex(kFirstSources, SourceParam::CurveSustain)) == 58058 &&
                   idOfIndex(paramIndex(kMaxSources - 1, SourceParam::LoopEnd)) == 59560 &&
                   idOfIndex(paramIndex(kMaxSources - 1, SourceParam::CurveSlew)) == 59561 &&
+                  idOfIndex(paramIndex(kFirstSources, SourceParam::FollowInput)) == 58063 &&
+                  idOfIndex(paramIndex(kMaxSources - 1, SourceParam::FollowLowCut)) == 59566 &&
                   kSourceParamCount <= 100 && idOfIndex(shapeCountIndex(kFirstSources)) == 60000 &&
                   idOfIndex(shapePointIndex(kMaxSources - 1, kMaxShapePoints - 1, PointField::Curve)) == 63192 &&
                   kShapeParamCount <= 200 && idOfIndex(slotBypassIndex(kFirstSources, 0)) == 9680 &&
@@ -2379,8 +2427,15 @@ static_assert(numberedInOrder({AmpMic::Dynamic, AmpMic::Condenser, AmpMic::Ribbo
               "AmpMic is stored by number: only append");
 static_assert(numberedInOrder({MidiInput::Cc, MidiInput::Pressure, MidiInput::Slide, MidiInput::Count}),
               "MidiInput is stored by number: only append");
+static_assert(numberedInOrder({FollowInput::Out, FollowInput::OpA, FollowInput::OpB, FollowInput::OpC, FollowInput::OpD,
+                               FollowInput::OpE, FollowInput::OpF, FollowInput::Filter1, FollowInput::Filter2,
+                               FollowInput::Shaper1, FollowInput::Shaper2, FollowInput::Master, FollowInput::Count}),
+              "FollowInput is stored by number: only append");
+static_assert(static_cast<int>(FollowInput::OpA) == 1 && static_cast<int>(FollowInput::Filter1) == 1 + kOps &&
+              static_cast<int>(FollowInput::Shaper1) == 1 + kOps + kFilters &&
+              static_cast<int>(FollowInput::Master) == 1 + kOps + kFilters + kShapers);
 static_assert(numberedInOrder({SourceType::None, SourceType::Lfo, SourceType::Env, SourceType::Random,
-                               SourceType::Midi, SourceType::Curve, SourceType::Count}),
+                               SourceType::Midi, SourceType::Curve, SourceType::Follower, SourceType::Count}),
               "SourceType is stored by number: only append");
 static_assert(numberedInOrder({SlotAuxParam::Aux, SlotAuxParam::Amount, SlotAuxParam::Count}),
               "SlotAuxParam is stored by number: only append");
@@ -3128,6 +3183,7 @@ enum class ParamKind {
     OpEnvMode,    // stepped: what an operator's envelope is (see OpEnvMode)
     Dx7Value,     // a Rate/Level envelope's rate, level or Rate Scaling, shown as a whole number
     Dx7Level,     // the DX7's scaled output level (0-127), shown as its output level (0-99)
+    FollowInput,  // stepped: what a Follower source follows (see FollowInput)
 };
 // The name of a feedback's mode (see FeedbackMode).
 std::string feedbackModeName(FeedbackMode mode);
@@ -3475,6 +3531,7 @@ const char *ampMicName(AmpMic mic);
 const char *routeModeName(RouteMode mode);
 const char *morphModeName(MorphMode mode);
 const char *midiInputName(MidiInput input);
+const char *followInputName(FollowInput input);
 // The sequencer's scales, rates and patterns by number, as its settings show them.
 const char *seqScaleName(int scale);
 const char *seqRateName(int rate);

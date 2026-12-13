@@ -821,8 +821,8 @@ constexpr float kSourceShadowGap = 10.0f;
 constexpr float kSourceShadowW = (kCardH - kSourceShadowGap) * 0.5f;
 constexpr int kSourceTypes = static_cast<int>(SourceType::Count) - 1; // without None
 // The types it lists, in its order.
-constexpr SourceType kSourceMenuOrder[] = {SourceType::Env, SourceType::Lfo, SourceType::Curve, SourceType::Random,
-                                           SourceType::Midi};
+constexpr SourceType kSourceMenuOrder[] = {SourceType::Env,    SourceType::Lfo,      SourceType::Curve,
+                                           SourceType::Random, SourceType::Follower, SourceType::Midi};
 static_assert(std::size(kSourceMenuOrder) == static_cast<size_t>(kSourceTypes));
 // That list, its top left given; an entry a type.
 inline Rect sourceMenu(Point at) { return {at.x, at.y, 150.0f, 8.0f + kSourceTypes * 26.0f}; }
@@ -835,6 +835,21 @@ inline Rect sourceMenuItem(Point at, SourceType type) {
 // A MIDI card's input (CC, Pressure or Slide), a list button under its title at the left, where an LFO's shape is;
 // its CC and Slew knobs at the right.
 inline Rect midiInputButton(Rect card) { return {card.x + 16.0f, card.y + 42.0f, 122.0f, 22.0f}; }
+// A Follower card: its input's list button where a MIDI card's is and Peak | RMS right of it, level with it; its
+// Attack, Release, Gain and Low Cut knobs in a row under them, spaced as an envelope card's; its trace across the card
+// under those, as far down as the other cards' displays (sourceDisplay()), over the MODS button.
+inline Rect followerInputButton(Rect card) { return midiInputButton(card); }
+inline Rect followerModeButton(Rect card, int rms) {
+    const Rect list = followerInputButton(card);
+    return {card.x + 146.0f + rms * (card.w - 162.0f) * 0.5f, list.y, (card.w - 162.0f) * 0.5f, list.h};
+}
+constexpr float kFollowerInputRow = 20.0f; // its list's, which then ends inside the editor with the keyboard collapsed
+constexpr int kFollowerKnobs = 4;
+constexpr float kFollowerKnobD = 30.0f; // as an LFO card's, which leaves them room between the list and the trace
+inline Point followerKnob(Rect card, int knob) {
+    return {card.x + 12.0f + (card.w - 24.0f) / kFollowerKnobs * (knob + 0.5f), card.y + 83.0f};
+}
+inline Rect followerDisplay(Rect card) { return {card.x + 16.0f, card.y + 118.0f, card.w - 32.0f, 32.0f}; }
 constexpr float kSourceShadowSpan = (kSourceShadowW + kCardGap) / (kCardW + kCardGap);
 constexpr float kFxIconX = 10.0f; // the icon's left edge, from the card's
 constexpr float kFxIconW = 18.0f;
@@ -1198,13 +1213,14 @@ inline Rect listStepButton(Rect button, int dir) {
             button.h - 2.0f};
 }
 
-inline Rect listMenu(Rect button, int count) {
-    return {button.x, button.bottom() + 4.0f, button.w, 8.0f + count * 22.0f};
+constexpr float kListRow = 22.0f;
+inline Rect listMenu(Rect button, int count, float row = kListRow) {
+    return {button.x, button.bottom() + 4.0f, button.w, 8.0f + count * row};
 }
 
-inline Rect listMenuItem(Rect button, int count, int item) {
-    const Rect menu = listMenu(button, count);
-    return {menu.x + 4.0f, menu.y + 4.0f + item * 22.0f, menu.w - 8.0f, 22.0f};
+inline Rect listMenuItem(Rect button, int count, int item, float row = kListRow) {
+    const Rect menu = listMenu(button, count, row);
+    return {menu.x + 4.0f, menu.y + 4.0f + item * row, menu.w - 8.0f, row};
 }
 
 // The scrollbars under the card rows: thin tracks along the panels' bottom edges.
