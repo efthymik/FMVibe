@@ -160,7 +160,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - a slot's curve bending what its source puts out both ways (a macro's, velocity's, and a macro's that its aux
     runs per voice), a bipolar one keeping its middle still;
   - a slot's Amount scaling its depth, and its aux: velocity scaling a macro's slot in each voice, the mod wheel down
-    leaving its target alone; a macro's and velocity's slots bypassed leaving theirs alone; velocity and the note
+    leaving its target alone; reversed, scaling it by what the aux doesn't put out (the wheel down silencing it, full
+    velocity leaving it alone, at 70 % aux depth taking it down by 30 % at most); a macro's and velocity's slots bypassed leaving theirs alone; velocity and the note
     source scaling an LFO's slot as its aux from a note's first block;
   - the FX order changing the result, and a slot past the 16th playing at its place in the chain (the slots holding
     an effect wired one after another, as the editor wires a chain);
@@ -714,7 +715,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
     Ctrl+drag putting a node on the grid's nearest free point, the grid's points showing while Ctrl is held, and a
     plain drag leaving it off the grid; a drag called off as the mouse is taken away dropping
     nothing (an arrowhead held off the nodes, a source's handle over a knob) and ending a knob's gesture;
-  - the MODS tab: a row per modulation, its Amount bar and aux's × changing it, and the switch after its source's
+  - the MODS tab: a row per modulation, its Amount bar and aux's × changing it, its aux depth a slider after the
+    aux's chip, as Amount's (a click setting it, undoably, its track filled as far, read off the rendered pixels, and
+    a double-click putting it back to 100 %), and the switch after its source's
     name the source's polarity; its curve bent up and down by a drag, undoably, drawn in its source's color (read
     off the rendered pixels), and straightened by a double-click; + Aux's, the target's (three levels deep, into an operator's params) and the source's
     cascading menus picking an aux, a target and a source, the modulation keeping its depth, Amount and aux as it
@@ -1122,7 +1125,11 @@ the plain CMake commands and installing into a host are in the [README](README.m
     setting the depth of and removing its modulations and closing at a click elsewhere, opening under a
     macro's handle held over the pill and taking it as a row's aux, widening for an aux column whose chip (read off
     the rendered pixels) and its × take the aux away, and a source's line ending at the pill holding its handle;
-  - a depth handle's right-click menu removing its aux, undoably, offered only while it has one;
+  - a depth handle's right-click menu removing its aux, undoably, offered only while it has one, and reversing it,
+    undoably, a notch then over its ring's top (read off the rendered pixels);
+  - the switch after a MODS row's aux chip reversing the aux, undoably, lit in the aux's color while it is (read off
+    the rendered pixels), the chip's menu's Reverse aux, checked then, turning it back, taking the aux away turning it
+    back too, a modulation moved to another source keeping it, and a pill's list's switch reversing it too;
   - a hovered depth handle drawing its range wider, over the others' (read off the rendered pixels);
   - a knob's modulation ring cut off at the knob's end ending in a line across it, and one within range not (read
     off the rendered pixels);
@@ -1760,7 +1767,7 @@ itself.
   22000 + 40·source (a pair per slot, by the sources' stored number, see below: the first 16 places, the macros, the
   note source, the mod wheel, velocity, the pitch bend, the operators, then the places past the 16th; the blocks fill
   their room, so a source added later needs a range of its own), and every slot's curve 24000 + 20·source (by the
-  sources' stored number likewise), and every slot's aux depth 49000 + 20·source (likewise); the effects graph's splits 34000 + 20·split, the wires into its
+  sources' stored number likewise), and every slot's aux depth 49000 + 20·source (likewise), and whether its aux is reversed 86000 + 20·source (likewise); the effects graph's splits 34000 + 20·split, the wires into its
   slots and splits 34200 + 20·node (the slots, then the splits; a From and a Level an input) and the wires into its
   output 35000+, its sums 35100 + 20·sum and the wires into them 35200 + 20·sum. A wire's From stores its port + 1
   (0 = none): the input, then each slot's output, each split's bands, low to high, then each sum's output. The graph's
@@ -1824,10 +1831,10 @@ itself.
   ("Mod 3 Rate"), since a name can't follow the type. A MIDI source takes CLAP MIDI events
   (controllers, channel and polyphonic aftertouch) and CLAP's pressure and brightness note expressions, as its Input
   picks.
-- Hosts are given 2,069 of the 52,672 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
+- Hosts are given 2,069 of the 53,472 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
   `src/params.h`), 1,600 of them the slots' depths and Amounts. The editor's alone are those the table marks
   `CLAP_PARAM_IS_HIDDEN` (the drawn shapes and curves, the operators' drawn envelopes' fields, the patch's own tuning, the Custom waves' partials and counts, the chain's retired order, the
-  feedback's route modes and the retired fields), every slot's target, aux, curve and bypass, the effect slots'
+  feedback's route modes and the retired fields), every slot's target, aux, curve, aux depth, aux reverse and bypass, the effect slots'
   fields, the effects graph (its splits, joins and wires), the source places' own fields (a place's slot
   depths are listed, whatever it holds) and the sequencer's root, scale, patterns' lengths and loops, notes, their bends and curves. Nothing hosts
   see changes with an effect's or a source's type: the CLAP and VST3 plugins hide none of their params. A macro's

@@ -274,6 +274,7 @@ void ModulationModel::assign(int source, int target) {
                                                 {slotScaleIndex(source, free), 1.0},
                                                 {slotCurveIndex(source, free), 0.0},
                                                 {slotAuxDepthIndex(source, free), 1.0},
+                                                {slotAuxReverseIndex(source, free), 0.0},
                                                 {slotAuxIndex(source, free), 0.0},
                                                 {slotBypassIndex(source, free), 0.0}};
     editMany(changes);
@@ -296,6 +297,7 @@ void ModulationModel::removeSlot(int source, int slot) {
                                                 {slotScaleIndex(source, slot), 1.0},
                                                 {slotCurveIndex(source, slot), 0.0},
                                                 {slotAuxDepthIndex(source, slot), 1.0},
+                                                {slotAuxReverseIndex(source, slot), 0.0},
                                                 {slotAuxIndex(source, slot), 0.0},
                                                 {slotBypassIndex(source, slot), 0.0}};
     editMany(changes);
@@ -334,6 +336,15 @@ bool ModulationModel::slotBypassed(int source, int slot) const {
 void ModulationModel::toggleBypass(int source, int slot) {
     if (slot >= 0) // an empty modulation has nothing to bypass
         edit(slotBypassIndex(source, slot), slotBypassed(source, slot) ? 0.0 : 1.0);
+}
+
+bool ModulationModel::auxReversed(int source, int slot) const {
+    return slot >= 0 && value(slotAuxReverseIndex(source, slot)) >= 0.5;
+}
+
+void ModulationModel::toggleAuxReverse(int source, int slot) {
+    if (slot >= 0)
+        edit(slotAuxReverseIndex(source, slot), auxReversed(source, slot) ? 0.0 : 1.0);
 }
 
 void ModulationModel::setSourcePolarity(int source, bool bipolar) {
@@ -391,6 +402,7 @@ void ModulationModel::moveModulation(int source, int slot, int to) {
         {slotScaleIndex(to, free), value(slotScaleIndex(source, slot))},
         {slotCurveIndex(to, free), value(slotCurveIndex(source, slot))},
         {slotAuxDepthIndex(to, free), value(slotAuxDepthIndex(source, slot))},
+        {slotAuxReverseIndex(to, free), aux == to ? 0.0 : value(slotAuxReverseIndex(source, slot))},
         {slotAuxIndex(to, free), slotAuxValue(aux == to ? -1 : aux)},
         {slotBypassIndex(to, free), slotBypassed(source, slot) ? 1.0 : 0.0}};
     editMany(changes);
@@ -444,7 +456,8 @@ void ModulationModel::retarget(int source, int slot, int target) {
     }
 }
 
-// Taking the aux away puts its depth back to all of it, for the next aux; another aux keeps it.
+// Taking the aux away puts its depth back to all of it and turns it the right way round, for the next aux; another
+// aux keeps both.
 void ModulationModel::setAux(int source, int slot, int aux) {
     if (aux == source)
         aux = -1;
@@ -453,7 +466,8 @@ void ModulationModel::setAux(int source, int slot, int aux) {
         return;
     }
     std::vector<std::pair<int, double>> changes{{slotAuxIndex(source, slot), 0.0},
-                                                {slotAuxDepthIndex(source, slot), 1.0}};
+                                                {slotAuxDepthIndex(source, slot), 1.0},
+                                                {slotAuxReverseIndex(source, slot), 0.0}};
     const UndoScope step(controller_);
     editMany(changes);
 }
@@ -591,6 +605,7 @@ int ModulationModel::addSource(SourceType type, int copyOf) {
         fresh(slotScaleIndex(source, slot));
         fresh(slotCurveIndex(source, slot));
         fresh(slotAuxDepthIndex(source, slot));
+        fresh(slotAuxReverseIndex(source, slot));
         fresh(slotAuxIndex(source, slot));
     }
     // A new Random source swings both ways, as an LFO does; Bipolar, which MIDI shares, starts off. A new Curve source

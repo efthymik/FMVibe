@@ -404,7 +404,8 @@ enum class OpSourceParam { Slots, Bipolar = Slots + 2 * kSlots, Count };
 constexpr int kOpSourceParamCount = static_cast<int>(OpSourceParam::Count);
 // Each slot of every source also has an Aux and an Amount (see slotAuxIndex()): its depth is scaled by Amount (0..1,
 // all of it to begin with) and, while it has an aux, by what that other source puts out now, 0..1, taken as unipolar,
-// as far as its aux depth says (see auxScale() and slotAuxDepthIndex()). Aux holds the aux's source number + 1 (0 = none): wiring like a target, set in the editor. Stored
+// as far as its aux depth says, or reversed, by what it doesn't put out (see auxScale(), slotAuxDepthIndex() and
+// slotAuxReverseIndex()). Aux holds the aux's source number + 1 (0 = none): wiring like a target, set in the editor. Stored
 // in projects by number: only append.
 enum class SlotAuxParam { Aux, Amount, Count };
 constexpr int kSlotAuxFields = static_cast<int>(SlotAuxParam::Count);
@@ -1171,7 +1172,11 @@ constexpr int kSeqNoteBendBase = kSeqMacroCurveBase + kSeqPatterns * kMacros * k
 constexpr int kOpEnvShapeBase = kSeqNoteBendBase + kSeqPatterns * kSeqNotes * kSeqNoteBendParamCount;
 // The patch's own tuning (see TuningParam).
 constexpr int kTuningBase = kOpEnvShapeBase + kOps * kShapeParamCount;
-constexpr int kParamCount = kTuningBase + kTuningParamCount;
+// Whether each slot's aux is reversed (off to begin with): turning the modulation down as it rises, rather than up
+// (see auxScale()), kSlots a source, for every source in turn. Set in the editor and hidden from hosts, like the aux
+// depth.
+constexpr int kSlotAuxReverseBase = kTuningBase + kTuningParamCount;
+constexpr int kParamCount = kSlotAuxReverseBase + kAllSources * kSlots;
 // The params before the shapes: what LFOs, envelopes and hosts can modulate,
 // and what voices read with modulation applied. Shapes are only ever read as set.
 constexpr int kModulatedCount = kShapeBase;
@@ -1748,9 +1753,22 @@ constexpr int slotScaleIndex(int source, int slot) {
 }
 constexpr int slotCurveIndex(int source, int slot) { return kSlotCurveBase + source * kSlots + slot; }
 constexpr int slotAuxDepthIndex(int source, int slot) { return kSlotAuxDepthBase + source * kSlots + slot; }
+constexpr int slotAuxReverseIndex(int source, int slot) { return kSlotAuxReverseBase + source * kSlots + slot; }
 // What a slot's depth is scaled by while its aux puts out `out` (0..1), at aux depth `depth` (0..1): at 1 by all of
-// `out` (silenced at 0), at 0.7 by 30 % at least, at 0 not at all. At 1 it is `out` exactly.
-constexpr double auxScale(double depth, double out) { return 1.0 - depth + depth * out; }
+// `out` (silenced at 0), at 0.7 by 30 % at least, at 0 not at all. At 1 it is `out` exactly. A reversed aux comes as
+// a depth below 0 (see signedAuxDepth()), scaling it by what the aux doesn't put out: at -1 by 1 - `out` (silenced at
+// 1), at -0.7 by 30 % at least.
+constexpr double auxScale(double depth, double out) {
+    return depth < 0.0 ? 1.0 + depth * out : 1.0 - depth + depth * out;
+}
+// A slot's aux depth as auxScale() takes it: below 0 while its aux is reversed. `depth` is the aux depth as read
+// (with a host's modulation, where it has any).
+template <class Get> double signedAuxDepth(const Get &get, int source, int slot, double depth) {
+    return get(slotAuxReverseIndex(source, slot)) >= 0.5 ? -depth : depth;
+}
+template <class Get> double signedAuxDepth(const Get &get, int source, int slot) {
+    return signedAuxDepth(get, source, slot, get(slotAuxDepthIndex(source, slot)));
+}
 // How the route from node `from` (an operator, then the filters, then the shapers, as the routing graph numbers them)
 // into operator `to` acts on it.
 constexpr int routeModeIndex(int from, int to) { return kRouteModeBase + from * kOps + to; }
@@ -1887,6 +1905,11 @@ constexpr Section kSections[] = {
     {kSlotAuxDepthBase + kFirstSources * kSlots, kMaxSources - kFirstSources, kSlots,
      49000 + (kFirstSources + kStripSources) * 20, 20},
     {kSlotAuxDepthBase + kMaxSources * kSlots, kStripSources, kSlots, 49000 + kFirstSources * 20, 20},
+    // A block per source, by its stored number, as the auxes', in ids of their own.
+    {kSlotAuxReverseBase, kFirstSources, kSlots, 86000, 20},
+    {kSlotAuxReverseBase + kFirstSources * kSlots, kMaxSources - kFirstSources, kSlots,
+     86000 + (kFirstSources + kStripSources) * 20, 20},
+    {kSlotAuxReverseBase + kMaxSources * kSlots, kStripSources, kSlots, 86000 + kFirstSources * 20, 20},
     // A block per node a route comes from, in the routing graph's order: ids that were never used, between the
     // shapers' and the filters'.
     {kRouteModeBase, kRouteSources, kOps, 700, 10},
@@ -2321,6 +2344,12 @@ static_assert(idOfIndex(slotCurveIndex(0, 0)) == 24000 && idOfIndex(slotCurveInd
 static_assert(idOfIndex(slotAuxDepthIndex(0, 0)) == 49000 && idOfIndex(slotAuxDepthIndex(0, kSlots - 1)) == 49015 &&
                   idOfIndex(slotAuxDepthIndex(kBendSource, kSlots - 1)) == 49555,
               "slot aux depth param ids moved");
+static_assert(idOfIndex(slotAuxReverseIndex(0, 0)) == 86000 && idOfIndex(slotAuxReverseIndex(0, kSlots - 1)) == 86015 &&
+                  idOfIndex(slotAuxReverseIndex(kBendSource, kSlots - 1)) == 86555 &&
+                  idOfIndex(slotAuxReverseIndex(kAllSources - 1, kSlots - 1)) == 86675 &&
+                  idOfIndex(slotAuxReverseIndex(kFirstSources, 0)) == 86680 &&
+                  idOfIndex(slotAuxReverseIndex(kMaxSources - 1, kSlots - 1)) == 86995,
+              "slot aux reverse param ids moved");
 // The places past the first kFirstSources: their fields and shapes in ranges of their own, their bypasses after the
 // strip sources', and their auxes, curves and aux depths after the operators', by their stored numbers.
 static_assert(idOfIndex(paramIndex(kFirstSources, SourceParam::Type)) == 58000 &&
@@ -3379,7 +3408,7 @@ void runMacroGraph(const MacroGraph &g, const Get &get, MacroKnobs &knobs, const
                 const double out = runsPerVoice(aux) ? voiceAux(aux) : knob(aux);
                 if (out < 0.0)
                     continue;
-                scale *= auxScale(get(slotAuxDepthIndex(link.source, link.slot)), out);
+                scale *= auxScale(signedAuxDepth(get, link.source, link.slot), out);
             }
             const bool bipolar = sourceBipolar(get, link.source);
             const double offset = slotCurveValue(knob(link.source) - (bipolar ? 0.5 : 0.0),
@@ -3435,7 +3464,7 @@ void forEachMacroMod(const Get &get, const MacroKnobs &knobs, const Add &add) {
                 continue;
             const double scale =
                 get(slotScaleIndex(source, slot)) *
-                (aux >= 0 ? auxScale(get(slotAuxDepthIndex(source, slot)), knobs[knobOf(aux)]) : 1.0);
+                (aux >= 0 ? auxScale(signedAuxDepth(get, source, slot), knobs[knobOf(aux)]) : 1.0);
             add(target,
                 slotCurveValue(knob, get(slotCurveIndex(source, slot)), bipolar) * amount * scale *
                     (paramTable()[target].max - paramTable()[target].min),

@@ -697,7 +697,7 @@ void buildTable(ParamTable &t) {
             1.0, 1.0);
     }
 
-    // Every slot of every source has an aux, an Amount, a curve and an aux depth, and those of the sources under the keyboard their bypass.
+    // Every slot of every source has an aux, an Amount, a curve, an aux depth and an aux reverse, and those of the sources under the keyboard their bypass.
     for (int source = 0; source < kAllSources; ++source) {
         const std::string name = isOpSource(source)   ? trf(Str::ParamOp, {letter(source - kOpSource)})
                                  : isBend(source)     ? tr(Str::ParamBendSource)
@@ -720,6 +720,8 @@ void buildTable(ParamTable &t) {
                 ParamKind::BipolarPercent, -1.0, 1.0, 0.0); // a straight line
             add(slotAuxDepthIndex(source, slot), name + " " + trf(Str::ParamAuxDepth, {n}), module, ParamKind::Percent,
                 0.0, 1.0, 1.0); // the aux scaling it all the way
+            add(slotAuxReverseIndex(source, slot), name + " " + trf(Str::ParamAuxReverse, {n}), module,
+                ParamKind::SlotBypass, 0.0, 1.0, 0.0); // the aux turning it up, as it rises
             if (isStripSource(source)) // the places' bypasses come with their other fields
                 add(slotBypassIndex(source, slot), name + " " + trf(Str::ParamBypass, {n}), module,
                     ParamKind::SlotBypass, 0.0, 1.0, 0.0);
@@ -1397,13 +1399,13 @@ const HostList &hostList() {
     static const std::unique_ptr<const HostList> list = [] {
         auto l = std::make_unique<HostList>();
         const ParamTable &table = paramTable();
-        // Every source's slots: what each modulates, its aux, curve, aux depth and bypass are set in the editor; its depth and
+        // Every source's slots: what each modulates, its aux, curve, aux depth, aux reverse and bypass are set in the editor; its depth and
         // Amount hosts may automate (see hostParamCount()).
         std::vector<bool> wiring(kParamCount, false), kept(kParamCount, false);
         for (int source = 0; source < kAllSources; ++source)
             for (int s = 0; s < kSlots; ++s) {
                 for (int i : {slotTargetIndex(source, s), slotAuxIndex(source, s), slotCurveIndex(source, s),
-                              slotAuxDepthIndex(source, s), slotBypassIndex(source, s)})
+                              slotAuxDepthIndex(source, s), slotAuxReverseIndex(source, s), slotBypassIndex(source, s)})
                     wiring[i] = true;
                 kept[slotAmountIndex(source, s)] = kept[slotScaleIndex(source, s)] = true;
             }

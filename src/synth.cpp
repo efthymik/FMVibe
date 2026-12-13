@@ -1058,7 +1058,7 @@ void Synth::applyMacros(const ParamValues &params) {
             get(slotCurveIndex(source, slot)),
             get(slotAmountIndex(source, slot)) * get(slotScaleIndex(source, slot)) *
                 (table_[target].max - table_[target].min),
-            get(slotAuxDepthIndex(source, slot)),
+            signedAuxDepth(get, source, slot),
             bipolar,
             offset};
     });
@@ -1392,6 +1392,7 @@ bool changesShared(int index) {
                 for (const int i : {slotTargetIndex(source, slot), slotAmountIndex(source, slot),
                                     slotAuxIndex(source, slot), slotScaleIndex(source, slot),
                                     slotCurveIndex(source, slot), slotAuxDepthIndex(source, slot),
+                                    slotAuxReverseIndex(source, slot),
                                     slotBypassIndex(source, slot)})
                     r[i] = true;
         for (int source = kMaxSources; source < kAllSources; ++source) // the knobs: the Mod Wheel's is a global
@@ -2131,7 +2132,7 @@ void Synth::shareSlots(const ParamValues &params) {
             slot.curve = hostValue(params, slotCurveIndex(source, s));
             slot.scale = hostValue(params, slotScaleIndex(source, s));
             slot.voiceAux = -1;
-            slot.auxDepth = hostValue(params, slotAuxDepthIndex(source, s));
+            slot.auxDepth = signedAuxDepth(get, source, s, hostValue(params, slotAuxDepthIndex(source, s)));
             if (const int aux = slotAux(get, source, s); aux >= 0) {
                 if (runsPerVoice(aux) || voiceMovedMacro(aux)) // a macro the voice's sources move, as the voice has it
                     slot.voiceAux = aux;
@@ -3428,7 +3429,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     auto scaleOf = [&](int source, int s) {
         double scale = hostValue(params, slotScaleIndex(source, s));
         if (const int aux = slotAux(getParam, source, s); aux >= 0)
-            scale *= auxScale(hostValue(params, slotAuxDepthIndex(source, s)),
+            scale *= auxScale(signedAuxDepth(getParam, source, s, hostValue(params, slotAuxDepthIndex(source, s))),
                               runsPerVoice(aux) || isMacro(aux) ? v.auxOut[aux] : macroKnobs_[kMacros]);
         return scale;
     };

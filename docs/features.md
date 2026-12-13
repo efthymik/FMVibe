@@ -409,8 +409,11 @@ What the plugin does and how its editor works, in full. Building and installing 
   **aux**: another source whose output scales it too, as a unipolar source puts it out (0 to 1), so a macro can
   fade an LFO's vibrato in, or velocity open an envelope's sweep wider. The aux's **depth** (0–100 %, all of it to
   begin with) says how far down the aux can take the modulation: at 100 % an aux at 0 silences it, at 70 % it keeps
-  30 % of its depth (an aux at half keeps 65 %), and at 0 % the aux does nothing. Taking the aux away puts its depth
-  back to 100 %; another aux in its place keeps it. Set either in the Mods view (see the
+  30 % of its depth (an aux at half keeps 65 %), and at 0 % the aux does nothing. A **reversed** aux (off to begin
+  with) scales the modulation by what it doesn't put out (1 minus its output): at 100 % an aux at full silences it,
+  at 70 % it keeps 30 % (an aux at half keeps 65 %), so velocity reversed gives soft notes more vibrato than hard ones,
+  and a switched-off aux leaves its modulation whole. Taking the aux away puts its depth back to 100 % and turns it
+  the right way round; another aux in its place keeps both. Set either in the Mods view (see the
   editor); the aux also by dropping a source's handle on the modulation's depth handle, or on its aux cell in the Mods view. An aux that runs per voice
   (an LFO, an envelope, the note source, velocity, the pitch bend) scales it in each voice by its own output there, as
   of the last 32-sample block (or this one, for a source that comes before it, and velocity and the pitch bend, known
@@ -1947,14 +1950,19 @@ what it started goes on.
       straight and in the source's color once it is bent; dragged up or down it bends (100 px from straight to
       either end), and a double-click straightens it. Its tooltip gives its value;
     - the **Amount**, a bar from none at its left to all of it at its right, dragged or clicked, with its value;
-    - the **aux**: a chip in its color with its name, its depth and an × that takes it away, or a dashed **+ Aux**; a
-      click on the name or + Aux opens the menu of sources, None first, the row's own source faint. The depth, a
-      number before the ×, drags up and down (100 % in 100 px, finer with Shift); a double-click puts it back to
-      100 %, and Ctrl+Click types one. A bar along the chip's foot, in the aux's color, fills as far as the depth;
+    - the **aux**: a chip in its color with its name and an × that takes it away, or a dashed **+ Aux**; a click on
+      the name or + Aux opens the menu of sources, None first, the row's own source faint. After the chip, the aux
+      depth: a slider as the Amount's, in the aux's color (faint while the modulation is bypassed), with its number
+      after it, lit under the mouse and while dragged. A click or a drag across sets it from 0 % at its left end to
+      100 % at its right (from where it is with Shift, finer), a double-click puts it back to 100 %, and Ctrl+Click
+      types one. After it, a switch of two arrows, up and down, reverses the aux, an undo step a click: it shows only its
+      arrows (lit under the mouse, as the source's polarity switch), and a face in the aux's color while the aux is
+      reversed. The chip's and the switch's right-click menu offers **Reverse aux** too, checked while it is;
     - the × that removes the modulation. Removing a modulation, here or anywhere else, removes whatever modulates
       its depth with it, in the same undo step.
 
-    The right-click menu of any of a row's cells is its modulation's (Edit depth on the depth, Bypass, Remove).
+    The right-click menu of any of a row's cells is its modulation's (Edit depth on the depth, Bypass, and with an
+    aux Reverse aux and Remove aux, then Remove).
 
     **+ Add modulation**, a dashed button after the last row, adds an **empty modulation** there and opens its
     source's menu. An empty modulation is a row with no source or no target yet ("Source…" and "Target…" in their
@@ -2454,7 +2462,7 @@ what it started goes on.
     ring or bar marks that end (in every theme; the Ratio readout's track has its arrow instead). The dots stay
     inside their knob's column, label or cell at each handle size; past
     what fits, the rest go into a "+n" pill. Drag that dot to set the depth; double-click it
-    to remove the modulation, or right-click it for a menu that types its depth, bypasses it, types its aux depth and removes its aux
+    to remove the modulation, or right-click it for a menu that types its depth, bypasses it, types its aux depth, reverses its aux (Reverse aux, checked while it is) and removes its aux
     (when it has one) or removes it. While the dot is under the mouse or dragged, its range (the ring, or
     the bar on a label, cell or depth bar) is drawn wider, over the other modulations' ranges where they overlap,
     and while its source's handle is on screen, a dashed line runs from the handle to the dot, as when the handle
@@ -2471,7 +2479,7 @@ what it started goes on.
     it, short of room below), in the accent color while it is open: the target's name and every modulation of it,
     a row each: its bypass dot, the source's name, its aux (while one of the rows has one, the list is wider by a
     column for them: a chip in the aux's color with its name, its depth, as in the Mods view, and an × that takes it
-    away), its depth bar and its
+    away, then the switch that reverses it), its depth bar and its
     remove (right-clicking a row gives the depth handle's menu; hovering a row draws its range
     wider; a source's name too long for its row is drawn smaller to fit, down to about 9 px, and past that ends in
     "…"). It shows six rows at most; past that, it is 8 px wider for a scrollbar at its right, and the rows scroll by
@@ -2489,7 +2497,8 @@ what it started goes on.
   - **Aux**: a source's handle dropped on another source's depth handle, on a Mods row's aux cell, or on a row of a pill's list (while it
     is dragged, the depth handles and rows are ringed faintly, the one under it brightly) makes the dropped source
     that modulation's aux, in place of any it had; the depth handle then has a ring in the aux's color, as much of
-    it as the aux's depth, clockwise from the top, and the rest of it faint. Alt-dragging the depth handle up or down sets the aux depth
+    it as the aux's depth, clockwise from the top, and the rest of it faint, with a small notch over its top, pointing
+    down into it, while the aux is reversed. Alt-dragging the depth handle up or down sets the aux depth
     (100 % in 100 px, finer with Shift), and its menu's Edit aux depth types one. A
     modulation's ring on its knob, and its range on a label or cell, show how far its depth and Amount take it,
     which an aux lets it go at most.
@@ -3087,7 +3096,7 @@ switched off and on again, say) allocates the voices again and ends the notes pl
 next block. A VST3 host stopping processing ends them too, unless a restart was asked for: then they end only if
 processing starts again without it.
 
-Hosts are given 2,069 of FMVibe's 52,672 parameters: the globals, the operators, the matrix and the routes' modes,
+Hosts are given 2,069 of FMVibe's 53,472 parameters: the globals, the operators, the matrix and the routes' modes,
 the filters, the shapers, the macros' knobs, the note source's, the mod wheel's, velocity's, the pitch bend's and the
 operators' own as sources, and every modulation's depth and Amount (16 slots for each of the 50 sources, used or not). The rest are set in the editor only:
 the effects, the LFOs', envelopes' and other sources' own knobs, what each modulation targets and its aux, curve and

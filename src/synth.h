@@ -899,7 +899,7 @@ private:
         int aux = -1; // a macro or the mod wheel, or none
         double curve = 0.0;
         double depth = 0.0; // the slot's depth times its Amount, in the target's units
-        double auxDepth = 1.0;
+        double auxDepth = 1.0; // below 0 while reversed (see auxScale())
         bool bipolar = false;
         double shared = 0.0;
     };
@@ -946,7 +946,7 @@ private:
         double curve = 0.0;
         double scale = 1.0;
         int voiceAux = -1;
-        double auxDepth = 1.0; // voiceAux's (see auxScale())
+        double auxDepth = 1.0; // voiceAux's, below 0 while reversed (see auxScale())
         double range = 0.0;
         double depth = 0.0;
         // An operator's slot on a voice filter's or a filter effect's Cutoff (the filter, the effect's slot), or -1: filter

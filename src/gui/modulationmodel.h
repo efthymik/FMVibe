@@ -100,6 +100,9 @@ public:
     // crossover out of use) lose their target, as a removed source's do, so nothing they are given modulates it.
     void forgetEmptyTargets(const std::function<bool(int)> &gone);
     void toggleBypass(int source, int slot);
+    // Whether a slot's aux is reversed, turning its modulation down as it rises (see auxScale()), and turning it round.
+    bool auxReversed(int source, int slot) const;
+    void toggleAuxReverse(int source, int slot);
     // Makes a source swing every one of its targets both ways, or one way.
     void setSourcePolarity(int source, bool bipolar);
     // Changing a modulation from its row. Moving it to another source takes a free slot there, keeping its target,

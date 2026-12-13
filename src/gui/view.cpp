@@ -2140,6 +2140,7 @@ std::vector<View::Widget> View::widgets() const {
                 const Rect chip = modListAuxChip(r);
                 add(Kind::ModsAuxDepth, modListAuxDepth(r), slotAuxDepthIndex(s, slot), s, slot);
                 add(Kind::ModsAuxClear, {chip.right() - 20.0f, chip.y + 2.0f, 18.0f, chip.h - 4.0f}, -1, s, slot);
+                add(Kind::ModsAuxReverse, modListAuxReverse(r), -1, s, slot);
             }
             add(Kind::SlotBar, {r.x + 116.0f + shift, r.y, 76.0f, r.h}, slotAmountIndex(s, slot), s, slot);
             add(Kind::ValueText, {r.x + 194.0f + shift, r.y, 38.0f, r.h}, slotAmountIndex(s, slot), s, slot);
@@ -5349,9 +5350,10 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         else
             c.fillCircle(center, radius, color);
         // With an aux, a ring round it in the aux's color: as much of it as the aux depth, clockwise from the top, the
-        // rest faint.
+        // rest faint; a reversed aux's with a notch over its top.
         if (const int aux = slotAux([this](int index) { return value(index); }, w.a, w.b); aux >= 0)
-            paintAuxRing(c, center, radius + 1.8f, aux, value(slotAuxDepthIndex(w.a, w.b)));
+            paintAuxRing(c, center, radius + 1.8f, aux, value(slotAuxDepthIndex(w.a, w.b)),
+                         mods_.auxReversed(w.a, w.b));
         break;
     }
     case Kind::ModPill:
@@ -5373,6 +5375,18 @@ void View::paintWidget(Canvas &c, const Widget &w) {
     case Kind::ModsAuxClear:
         paintCross(c, w.rect.center(), hovered ? kText : kDim);
         break;
+    case Kind::ModsAuxReverse: {
+        // Up and down arrows: a face in the aux's color while it is reversed, as the source's polarity switch has
+        // none but under the mouse.
+        const int aux = slotAux([this](int index) { return value(index); }, w.a, w.b);
+        if (aux < 0)
+            break;
+        const bool on = mods_.auxReversed(w.a, w.b);
+        if (on || hovered)
+            paintButtonFace(c, w, on, hovered, kSourceColors[aux], 0.22f, kRadiusControl);
+        auxReverseIcon(c, w.rect.center(), on ? litInk(kSourceColors[aux]) : hovered ? kText : kDim);
+        break;
+    }
     case Kind::ModListScroll: { // the track is 2 px in from the widget's left, 6 px wide
         const bool lit = hovered || active;
         const Rect track{w.rect.x + 2.0f, w.rect.y, 6.0f, w.rect.h};
@@ -5833,6 +5847,7 @@ void View::paintTooltip(Canvas &c) {
          hover_->kind != Kind::ModPill &&
          hover_->kind != Kind::SourcePolarity &&
          hover_->kind != Kind::ModsAuxClear && hover_->kind != Kind::ModsAuxDepth &&
+         hover_->kind != Kind::ModsAuxReverse &&
          hover_->kind != Kind::MacroHandle && hover_->kind != Kind::SourceHandle &&
          hover_->kind != Kind::NoteDisplay &&
          hover_->kind != Kind::DynBand &&
@@ -5946,6 +5961,8 @@ void View::paintTooltip(Canvas &c) {
                    {mods_.sourceName(hover_->a)});
     else if (hover_->kind == Kind::ModsAuxClear)
         text = tr(Str::TipModsAuxClear);
+    else if (hover_->kind == Kind::ModsAuxReverse)
+        text = tr(Str::TipModsAuxReverse);
     else if (hover_->kind == Kind::ModsAuxDepth) {
         char amount[32];
         formatParam(hover_->param, value(hover_->param), amount, sizeof(amount));
@@ -6196,8 +6213,13 @@ void View::paintModList(Canvas &c, const Widget &w) {
 // A row: its bypass dot, the source's name (dimmed while bypassed or off), its aux's chip as in the MODS view, its
 // depth bar and its remove.
 // The ring clockwise from the top for as much of it as the aux depth, the rest of it faint; all of it at 100 %.
-void View::paintAuxRing(Canvas &c, Point center, float radius, int aux, double depth) const {
+void View::paintAuxRing(Canvas &c, Point center, float radius, int aux, double depth, bool reversed) const {
     const Color color = kSourceColors[aux];
+    if (reversed) { // a notch over the ring's top, pointing down into it
+        const float top = center.y - radius;
+        const Point notch[] = {{center.x - 2.2f, top - 3.0f}, {center.x, top - 0.8f}, {center.x + 2.2f, top - 3.0f}};
+        c.polyline(notch, std::size(notch), color, 1.2f);
+    }
     if (depth >= 0.9995) {
         c.strokeCircle(center, radius, color, 1.3f);
         return;
@@ -6534,7 +6556,7 @@ void View::applyDrag(Point p) {
             set(w.param, drag_.startValue + (drag_.start.y - p.y) / (drag_.fine ? 10000.0 : 100.0));
         else if (w.kind == Kind::ModDot && w.a >= 0 && w.b >= 0 && w.param == slotAuxDepthIndex(w.a, w.b))
             set(w.param, drag_.startValue + (drag_.start.y - p.y) / (drag_.fine ? 10000.0 : 100.0)); // Alt-dragged, up
-        else if (w.kind == Kind::ModsScale) // 0 at its left end, all of it at its right
+        else if (w.kind == Kind::ModsScale || w.kind == Kind::ModsAuxSlider) // 0 at its left end, all of it at its right
             set(w.param, drag_.fine ? drag_.startValue + (p.x - drag_.start.x) / w.rect.w * 0.01
                                     : (p.x - w.rect.x) / w.rect.w);
         else if (w.kind == Kind::ModDot && w.a >= 0 && w.b >= 0 &&
@@ -6808,8 +6830,8 @@ void View::mouseDown(Point p, Modifiers mods) {
     // Ctrl+Click types a value into whatever shows one: a knob, a modulation's depth, a route.
     if (mods.ctrl && (w.kind == Kind::Knob || w.kind == Kind::ValueText || w.kind == Kind::WireLabel ||
                       w.kind == Kind::OutLabel || w.kind == Kind::GridCell || w.kind == Kind::TempoBox ||
-                      w.kind == Kind::ModsAuxDepth)) {
-        startTyping(w);
+                      w.kind == Kind::ModsAuxDepth || w.kind == Kind::ModsAuxSlider)) {
+        startTyping(auxDepthField(w));
         return;
     }
     // A stepper's - and + step it as a notch of the wheel does, an undo step each.
@@ -6834,6 +6856,7 @@ void View::mouseDown(Point p, Modifiers mods) {
     case Kind::ModsScale:
     case Kind::ModsCurve:
     case Kind::ModsAuxDepth:
+    case Kind::ModsAuxSlider:
         drag_.kind = DragKind::Value;
         // A depth handle with an aux Alt-dragged sets the aux depth instead, up and down (see applyDrag()).
         if (w.kind == Kind::ModDot && mods.alt && w.a >= 0 && w.b >= 0 &&
@@ -6843,8 +6866,9 @@ void View::mouseDown(Point p, Modifiers mods) {
         if (isRatioDisplay(w)) // the digit pressed is the one dragged, wherever the mouse goes
             drag_.widget.b = ratioDigit(p.x);
         controller_.beginEdit(drag_.widget.param);
-        if ((w.kind == Kind::SlotBar || w.kind == Kind::ModsScale) && !drag_.fine) // to the mouse at once; with
-            applyDrag(p);                                                           // Shift, from where it is
+        if ((w.kind == Kind::SlotBar || w.kind == Kind::ModsScale || w.kind == Kind::ModsAuxSlider) &&
+            !drag_.fine) // to the mouse at once; with Shift, from where it is
+            applyDrag(p);
         break;
     case Kind::ModPill: // opens its list, or closes it again
         if (modListOn(w))
@@ -6857,6 +6881,9 @@ void View::mouseDown(Point p, Modifiers mods) {
         break; // the list stays open
     case Kind::ModsAuxClear:
         mods_.setAux(w.a, w.b, -1);
+        break;
+    case Kind::ModsAuxReverse:
+        mods_.toggleAuxReverse(w.a, w.b);
         break;
     case Kind::ModListScroll: { // as the MODS view's
         const Rect track{w.rect.x + 2.0f, w.rect.y, 6.0f, w.rect.h};
@@ -7595,6 +7622,7 @@ bool View::dragsOnTouch(const Widget &w) const {
     case Kind::ModsScale:
     case Kind::ModsCurve:
     case Kind::ModsAuxDepth:
+    case Kind::ModsAuxSlider:
     case Kind::ModListScroll:
     case Kind::Scrollbar:
     case Kind::SourceHandle:
@@ -7774,7 +7802,7 @@ void View::doubleClick(Point p, Modifiers mods) {
         mouseDown(p, mods);
         return;
     }
-    if (hit && hit->kind == Kind::ModsAuxDepth) { // all of it again
+    if (hit && (hit->kind == Kind::ModsAuxDepth || hit->kind == Kind::ModsAuxSlider)) { // all of it again
         edit(hit->param, 1.0);
         return;
     }
@@ -8072,6 +8100,8 @@ constexpr int kClearCommand = 100 + kAllSources * kSlots; // the removals first,
 constexpr int kBypassCommand = kClearCommand + kAllSources;
 // And from here on, each takes a slot's aux away.
 constexpr int kAuxClearCommand = kBypassCommand + kAllSources * kSlots;
+// And from here on, each reverses a slot's aux or turns it back.
+constexpr int kAuxReverseCommand = kAuxClearCommand + kAllSources * kSlots;
 // A source's polarity, in the menus of its card, its handle, and a macro's knob and name.
 constexpr int kUnipolarCommand = 12;
 constexpr int kBipolarCommand = 13;
@@ -8159,7 +8189,7 @@ std::vector<MenuItem> View::contextMenu(Point p) {
         hit->kind == Kind::ValueText || hit->kind == Kind::SlotBypass || hit->kind == Kind::ModsSource ||
         hit->kind == Kind::ModsTarget || hit->kind == Kind::ModsScale || hit->kind == Kind::ModsCurve ||
         hit->kind == Kind::ModsAux || hit->kind == Kind::ModsAuxClear || hit->kind == Kind::ModsAuxDepth ||
-        hit->kind == Kind::ModListRow) {
+        hit->kind == Kind::ModsAuxReverse || hit->kind == Kind::ModsAuxSlider || hit->kind == Kind::ModListRow) {
         if (hit->b < 0) // an empty modulation: nothing to bypass, nor a depth to type
             return items;
         // The depth types where it shows: beside its bar, or under a knob's dot.
@@ -8174,11 +8204,13 @@ std::vector<MenuItem> View::contextMenu(Point p) {
         items.push_back({kBypassCommand + hit->a * kSlots + hit->b, bypassLabel(hit->a, hit->b)});
         if (const int aux = slotAux([this](int index) { return value(index); }, hit->a, hit->b); aux >= 0) {
             // The aux depth types where it shows: on its chip, or under a knob's dot as the depth does.
-            if (hit->kind == Kind::ModDot || hit->kind == Kind::ModsAuxDepth) {
-                menuAuxDepth_ = *hit;
+            if (hit->kind == Kind::ModDot || hit->kind == Kind::ModsAuxDepth || hit->kind == Kind::ModsAuxSlider) {
+                menuAuxDepth_ = auxDepthField(*hit);
                 menuAuxDepth_->param = slotAuxDepthIndex(hit->a, hit->b);
                 items.push_back({kEditAuxDepthCommand, tr(Str::MenuEditAuxDepth)});
             }
+            items.push_back({kAuxReverseCommand + hit->a * kSlots + hit->b, tr(Str::MenuReverseAux),
+                             mods_.auxReversed(hit->a, hit->b)});
             items.push_back(
                 {kAuxClearCommand + hit->a * kSlots + hit->b, trf(Str::MenuRemoveAux, {mods_.sourceName(aux)})});
         }
@@ -8261,6 +8293,8 @@ void View::menuCommand(int command) {
         mods_.toggleBypass((command - kBypassCommand) / kSlots, (command - kBypassCommand) % kSlots);
     } else if (command >= kAuxClearCommand && command < kAuxClearCommand + kAllSources * kSlots) {
         mods_.setAux((command - kAuxClearCommand) / kSlots, (command - kAuxClearCommand) % kSlots, -1);
+    } else if (command >= kAuxReverseCommand && command < kAuxReverseCommand + kAllSources * kSlots) {
+        mods_.toggleAuxReverse((command - kAuxReverseCommand) / kSlots, (command - kAuxReverseCommand) % kSlots);
     }
 }
 
@@ -8292,6 +8326,14 @@ void View::redo() {
                 panel->stepApplied(*step, true);
         menuLive_ = false;
     }
+}
+
+// Where an aux depth is typed: a MODS row's slider's over its number, the others where they are.
+Widget View::auxDepthField(const Widget &w) const {
+    Widget field = w;
+    if (w.kind == Kind::ModsAuxSlider)
+        field.rect = {w.rect.right() + 4.0f, w.rect.y + 3.0f, kAuxSliderNumberW, w.rect.h - 6.0f};
+    return field;
 }
 
 void View::startTyping(const Widget &w) {
@@ -8636,6 +8678,7 @@ CursorKind View::cursor() const {
         return w->b == 0 ? CursorKind::Text : CursorKind::Hand;
     case Kind::SlotBar:
     case Kind::ModsScale:
+    case Kind::ModsAuxSlider:
     case Kind::DynGrip:
         return CursorKind::Horizontal;
     case Kind::ModsCurve:
