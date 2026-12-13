@@ -224,7 +224,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
   knob dragged past the voices allocated asks for none while the mouse holds it and one once let go and settled; that on the SEQ tab a wheel message with Ctrl in its keys zooms
   the roll, though the thread's own idea of Ctrl is up (as while the host has the keyboard); that with nothing
   sounding processing sleeps, but not while the
-  editor shows a free LFO running (the plugin asking the host to process again as one comes on); that a new editor,
+  editor shows a free LFO running (the plugin asking the host to process again as one comes on), nor while a Follower
+  on Master still falls after the last note; that a new editor,
   and one at a saved zoom 3, opens within the screen's work area, and folding the keyboard asks for sizes within it; that a window the host
   widened past the editor's proportions is left as it is by a state with the same layout, and the fold there asks for
   the size at the width the editor is drawn at;
@@ -387,7 +388,10 @@ the plain CMake commands and installing into a host are in the [README](README.m
     finite, the note ending; switched off, or modulating nothing, leaving the sound bit for bit as it was; on an
     operator's level, its Gain swung by an LFO, without zipper; reaching Volume through the newest voice and holding
     there through a reverb's tail; starting each new voice at 0 and carrying on through a legato note and into a note
-    joining a held one in poly legato; and what it costs at 16 voices (printed);
+    joining a held one in poly legato; on Master, following the output's peaks after a delay and Volume a block late,
+    the same in a second note from its first block, its Low Cut leaving out what is below it, going on through a
+    reverb's tail with what it modulates, falling to nothing once all is silent and as a patch loads, and round a loop
+    through a delay's Feedback and Volume staying finite, the note ending; and what it costs at 16 voices (printed);
   - the Random source's steps and glides, and at 0 Hz a value for each note, anywhere, at once and held (a mono
     retrigger taking a new one), a freeform shape's points at one time (a vertical line, its last
     counting, and a point at the cycle's end holding a one-shot there), a Curve source playing sample for sample as
@@ -754,10 +758,11 @@ the plain CMake commands and installing into a host are in the [README](README.m
     unipolar and widened, its Unipolar switch under its clock list, undoably, and folded showing
     CRV and its number (read off the rendered pixels);
   - a Follower source from + SOURCE's list, on OUT at 5 ms and 150 ms: its input's list (reaching on over the keyboard
-    strip) picking an operator and a filter, undoably, its PEAK | RMS setting its detector, its Gain and Low Cut knobs
-    turning and a double-click putting Low Cut back to Off; its trace rising with the newest voice's level (read off
-    the rendered pixels), repainting its card alone as a whole paint would, staying as the notes end and starting empty
-    for another Follower in its place and for another patch loaded (read off the rendered pixels); its list level with
+    strip) picking an operator and a filter, undoably, and Master, its last, inside the editor with the strip collapsed
+    too, its PEAK | RMS setting its detector, its Gain and Low Cut knobs turning and a double-click putting Low Cut back
+    to Off; its trace rising with the newest voice's level (read off the rendered pixels), repainting its card alone as
+    a whole paint would, staying as the notes end and starting empty for another Follower in its place and for another
+    patch loaded, and on Master going on through the effects' tail (read off the rendered pixels); its list level with
     the other source cards' and its trace ending where their displays do; named Follower 1, and folded;
   - with an LFO in each of the 32 places, a MODS row's source menu listing them in two columns of 16 inside the
     editor, the last place's at the second's foot taking the row's modulation;
@@ -1807,7 +1812,10 @@ itself.
   MIDI source's Slew does. A Follower follows a voice's own sound (OUT, an operator, a filter or a shaper) through an
   envelope's Attack and Release, its polarity Random's and MIDI's Bipolar: it measures its input in the voice's sample
   loop (`renderBlock()`), only while one is on, and moves on once a block in the sources' loop, hearing the block
-  before; a voice joining a held one in poly legato takes the held one's Followers on. Hosts are given only a place's
+  before; a voice joining a held one in poly legato takes the held one's Followers on. On the Master input
+  (`FollowInput::Master`) it is one for every voice (`Synth::masterFollowers_`), which measures what `renderSpan()` puts
+  out after the effects and Volume, moves on before the voices run and goes on in the effects' tail (`fxTailBlock()`),
+  the CLAP plugin staying awake until it has fallen (`followersFalling()`). Hosts are given only a place's
   slot depths and Amounts; its fields go by place
   ("Mod 3 Rate"), since a name can't follow the type. A MIDI source takes CLAP MIDI events
   (controllers, channel and polyphonic aftertouch) and CLAP's pressure and brightness note expressions, as its Input

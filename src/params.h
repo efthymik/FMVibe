@@ -245,13 +245,15 @@ enum class ShaperParam {
 // its FollowGain, held to 0..1. It measures each block's peak (or, with FollowRms, its RMS, times sqrt(2) so a sine
 // reads alike) at the voice's own rate, after a 12 dB high-pass at FollowLowCut (none at its bottom), and moves toward
 // it once a block, at the host rate: it hears the block before. Unipolar unless its Bipolar is on, as Random and Midi.
+// On the Master input, it is one for every voice, and goes on while the effects ring out.
 enum class SourceType { None, Lfo, Env, Random, Midi, Curve, Follower, Count };
 // What a Midi source follows. Stored in projects by number: only append.
 enum class MidiInput { Cc, Pressure, Slide, Count };
 // What a Follower source follows: the voice's sum that goes on to the effects (OUT), an operator's output (after its
-// envelope, before its Pan and Out), or a filter's or a shaper's (after its Mix, before its Out). Stored in projects by
-// number: only append.
-enum class FollowInput { Out, OpA, OpB, OpC, OpD, OpE, OpF, Filter1, Filter2, Shaper1, Shaper2, Count };
+// envelope, before its Pan and Out), or a filter's or a shaper's (after its Mix, before its Out); or, apart from any
+// voice, what the synth puts out after the effects and Volume (Master), which one Follower follows for every voice.
+// Stored in projects by number: only append.
+enum class FollowInput { Out, OpA, OpB, OpC, OpD, OpE, OpF, Filter1, Filter2, Shaper1, Shaper2, Master, Count };
 // After Type and Enabled come kSlots (target, amount) pairs. A slot's target
 // param holds the id + 1 of the param it modulates (0 = unused); its amount is
 // -1..1 of that param's range. A synced LFO runs at a note value (Division) of
@@ -2427,11 +2429,11 @@ static_assert(numberedInOrder({MidiInput::Cc, MidiInput::Pressure, MidiInput::Sl
               "MidiInput is stored by number: only append");
 static_assert(numberedInOrder({FollowInput::Out, FollowInput::OpA, FollowInput::OpB, FollowInput::OpC, FollowInput::OpD,
                                FollowInput::OpE, FollowInput::OpF, FollowInput::Filter1, FollowInput::Filter2,
-                               FollowInput::Shaper1, FollowInput::Shaper2, FollowInput::Count}),
+                               FollowInput::Shaper1, FollowInput::Shaper2, FollowInput::Master, FollowInput::Count}),
               "FollowInput is stored by number: only append");
 static_assert(static_cast<int>(FollowInput::OpA) == 1 && static_cast<int>(FollowInput::Filter1) == 1 + kOps &&
               static_cast<int>(FollowInput::Shaper1) == 1 + kOps + kFilters &&
-              static_cast<int>(FollowInput::Count) == 1 + kOps + kFilters + kShapers);
+              static_cast<int>(FollowInput::Master) == 1 + kOps + kFilters + kShapers);
 static_assert(numberedInOrder({SourceType::None, SourceType::Lfo, SourceType::Env, SourceType::Random,
                                SourceType::Midi, SourceType::Curve, SourceType::Follower, SourceType::Count}),
               "SourceType is stored by number: only append");

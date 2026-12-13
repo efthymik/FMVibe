@@ -1225,6 +1225,18 @@ bool View::poll() {
             if (t.slotOffset[k] != telemetry_.slotOffset[k])
                 inTarget(slotTarget(value(slotTargetIndex(k / kSlots, k % kSlots))));
     }
+    // A Follower's trace takes what the newest voice gets from it at each poll while notes play, moving along, and one
+    // on the Master input goes on through the effects' tail; it stands still while none do. As a patch loads, what the
+    // voices put out last is the patch's before.
+    if (!loaded)
+        for (int s = 0; s < kMaxSources; ++s)
+            if (followerMoves(t, s)) {
+                followHead_[s] = (followHead_[s] + 1) % kFollowTrace;
+                followTrace_[s][followHead_[s]] = mods_.sourceOn(s) ? std::clamp(t.sources[s], 0.0f, 1.0f) : 0.0f;
+                inCard(s);
+            } else if (followerMoves(telemetry_, s)) { // its dot goes
+                inCard(s);
+            }
     if (t.voices > 0 || telemetry_.voices > 0) {
         for (int s = 0; s < kMaxSources && !everywhere; ++s)
             if (t.sources[s] != telemetry_.sources[s] || t.lfoPhases[s] != telemetry_.lfoPhases[s] ||
@@ -1232,16 +1244,6 @@ bool View::poll() {
                 t.lfoTo[s] != telemetry_.lfoTo[s] || t.lfoOffsets[s] != telemetry_.lfoOffsets[s] ||
                 t.envPos[s] != telemetry_.envPos[s] || (t.voices > 0 && t.lfoRates[s] != 0.0f))
                 inCard(s);
-        // A Follower's trace takes what the newest voice gets from it at each poll while notes play, moving along; it
-        // stands still while none do. As a patch loads, what the voices put out last is the patch's before.
-        if (t.voices > 0 && !loaded)
-            for (int s = 0; s < kMaxSources; ++s)
-                if (mods_.sourceTypeOf(s) == SourceType::Follower) {
-                    followHead_[s] = (followHead_[s] + 1) % kFollowTrace;
-                    followTrace_[s][followHead_[s]] =
-                        mods_.sourceOn(s) ? std::clamp(t.sources[s], 0.0f, 1.0f) : 0.0f;
-                    inCard(s);
-                }
         // An operator's drawn envelope open full size: its dot and level line move across the whole of it, not only
         // where the inspector is under it.
         if (const int shape = shapeEditing(); isOpEnvCurve(shape)) {
@@ -2084,11 +2086,13 @@ std::vector<View::Widget> View::widgets() const {
         Rect clip = sourceListClip();
         if (isFollowInput(listMenu_))
             clip.h = height() - clip.y;
+        const float row = isFollowInput(listMenu_) ? kFollowerInputRow : kListRow;
         add(Kind::ListMenu, {0.0f, 0.0f, View::kWidth, height()}, -1, 0);
-        add(Kind::ListMenu, listMenu(lfoList, items), -1, 1);
+        add(Kind::ListMenu, listMenu(lfoList, items, row), -1, 1);
         list.back().clip = clip;
         for (int item = 0; item < items; ++item) {
-            add(Kind::ListItem, listMenuItem(lfoList, items, item), listMenu_, -1, listItemValue(listMenu_, item));
+            add(Kind::ListItem, listMenuItem(lfoList, items, item, row), listMenu_, -1,
+                listItemValue(listMenu_, item));
             list.back().clip = clip;
         }
     }
@@ -4363,7 +4367,7 @@ void View::paintSource(Canvas &c, float card, int s) {
 
 bool View::followInputOn(FollowInput input) const {
     const int at = static_cast<int>(input) - static_cast<int>(FollowInput::OpA);
-    if (input == FollowInput::Out)
+    if (input == FollowInput::Out || input == FollowInput::Master)
         return true;
     if (at < kOps)
         return value(paramIndex(at, OpParam::Enabled)) >= 0.5;
@@ -4372,9 +4376,17 @@ bool View::followInputOn(FollowInput input) const {
     return value(paramIndex(at - kOps - kFilters, ShaperParam::Enabled)) >= 0.5;
 }
 
+bool View::followerMoves(const Telemetry &t, int s) const {
+    if (mods_.sourceTypeOf(s) != SourceType::Follower)
+        return false;
+    const long input = std::lround(value(paramIndex(s, SourceParam::FollowInput)));
+    return t.voices > 0 || // and not once the audio has stopped in the tail
+           (input == static_cast<long>(FollowInput::Master) && t.fxTail && t.age < 0.5f);
+}
+
 void View::paintFollowerTrace(Canvas &c, Rect d, int s, Color color) {
     // What the newest voice got from it over the last polls, the newest at the right, as a filled line from the
-    // bottom; a dashed line at full scale, and a dot at the newest point while notes play.
+    // bottom; a dashed line at full scale, and a dot at the newest point while it moves.
     c.fillRect(d, kDisplayColor, kRadiusCard); // a display, as an LFO's
     const Rect plot = d.inset(5.0f);
     c.line({plot.x, plot.y}, {plot.right(), plot.y}, kFaint, 1.0f, true);
@@ -4388,7 +4400,7 @@ void View::paintFollowerTrace(Canvas &c, Rect d, int s, Color color) {
     const bool on = mods_.sourceOn(s);
     c.fillPolygon(points.data(), points.size(), (on ? color : kDim).alpha(0.22f));
     c.polyline(points.data(), kFollowTrace, on ? color : kDim, 1.5f);
-    if (on && telemetry_.voices > 0)
+    if (on && followerMoves(telemetry_, s))
         c.fillCircle(points[kFollowTrace - 1], 2.5f, color);
 }
 

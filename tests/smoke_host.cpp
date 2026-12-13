@@ -5374,7 +5374,8 @@ int main(int argc, char **argv) {
             for (int s = 0; s < kMaxSources; ++s)
                 for (const int index : {paramIndex(s, SourceParam::Type), sourceEnabledIndex(s),
                                         paramIndex(s, SourceParam::Free), paramIndex(s, SourceParam::Anchor),
-                                        paramIndex(s, SourceParam::OneShot)}) {
+                                        paramIndex(s, SourceParam::OneShot), paramIndex(s, SourceParam::FollowInput),
+                                        paramIndex(s, SourceParam::Release)}) {
                     double was = 0.0;
                     params->get_value(plugin, idOfIndex(index), &was);
                     clocksWere.push_back({index, was});
@@ -5409,6 +5410,24 @@ int main(int argc, char **argv) {
             pumpMessages(100);
             runBlocks(4);
             const bool sleptAgain = status == CLAP_PROCESS_SLEEP;
+            // Nor while a Follower on the Master input still falls after the last sound: asleep, it would stand where
+            // it was, and the next note start from there. Three seconds after the same note, without one and with one.
+            auto afterNote = [&](SourceType type) {
+                send({{paramIndex(0, SourceParam::Type), static_cast<double>(type)},
+                      {paramIndex(0, SourceParam::FollowInput), static_cast<double>(FollowInput::Master)},
+                      {paramIndex(0, SourceParam::Release), normFromEnvTime(2.0)}});
+                const clap_event_note_t on = noteEvent(CLAP_EVENT_NOTE_ON, 71, 60);
+                const clap_event_note_t off = noteEvent(CLAP_EVENT_NOTE_OFF, 71, 60);
+                runBlock({&on.header});
+                runBlocks(blocksPerSecond / 4);
+                runBlock({&off.header});
+                runBlocks(blocksPerSecond * 3);
+                return status == CLAP_PROCESS_SLEEP;
+            };
+            const bool sleptPlain = afterNote(SourceType::None);
+            const bool sleptFalling = afterNote(SourceType::Follower);
+            runBlocks(blocksPerSecond * 25);
+            const bool sleptFallen = status == CLAP_PROCESS_SLEEP;
             send(clocksWere);
             in.events.clear(); // send()'s events are gone
             plugin->stop_processing(plugin);
@@ -5416,6 +5435,8 @@ int main(int argc, char **argv) {
             check(sleptFirst && kept && sleptAgain,
                   "a free LFO the editor shows with nothing sounding keeps the host processing, and a retrigger one "
                   "lets it sleep");
+            check(sleptPlain && !sleptFalling && sleptFallen,
+                  "a Follower on the output keeps the host processing until it has fallen");
         }
 
         // The keyboard strip's toggle asks for a shorter or taller window. The host here applies what it asks for,

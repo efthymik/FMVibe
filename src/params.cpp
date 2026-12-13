@@ -109,7 +109,7 @@ static_assert(std::size(kMidiInputNames) == static_cast<size_t>(MidiInput::Count
 constexpr Str kFollowInputNames[] = {Str::FollowInputOut,     Str::FollowInputA,       Str::FollowInputB,
                                      Str::FollowInputC,       Str::FollowInputD,       Str::FollowInputE,
                                      Str::FollowInputF,       Str::FollowInputFilter1, Str::FollowInputFilter2,
-                                     Str::FollowInputShaper1, Str::FollowInputShaper2};
+                                     Str::FollowInputShaper1, Str::FollowInputShaper2, Str::FollowInputMaster};
 static_assert(std::size(kFollowInputNames) == static_cast<size_t>(FollowInput::Count));
 static_assert(std::size(kSourceTypeNames) == static_cast<size_t>(SourceType::Count));
 // A drawn shaper curve's points as it starts, (x, y, curve) each: an S, flat at the ends, steep through the middle.

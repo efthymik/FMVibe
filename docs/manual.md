@@ -672,8 +672,8 @@ New sources start as follows: LFOs, Random sources, Pitch Bend and the operators
 MIDI and Follower sources, macros, the Mod Wheel, Note and Velocity are unipolar.
 
 LFOs, envelopes, Followers, Note, Velocity, Pitch Bend and the operators run **per voice**, so each note has its own
-modulation. Macros and the Mod Wheel act on all voices at once. Because the effects are shared by all voices, when
-per-voice sources modulate effects, they follow the most recently played note.
+modulation. Macros, the Mod Wheel and Followers on the **Master** input act on all voices at once. Because the effects
+are shared by all voices, when per-voice sources modulate effects, they follow the most recently played note.
 
 ### Assigning modulation
 
@@ -842,12 +842,14 @@ A MIDI source follows incoming MIDI. Its **Input** list chooses:
 
 ### Follower
 
-A Follower is an envelope follower: it turns how loud a voice's own sound is into modulation. Each voice has its own.
+A Follower is an envelope follower: it turns how loud a sound is into modulation. Each voice has its own, which follows
+that voice's sound. On the **Master** input, one Follower follows the plugin's output for all voices.
 
 - **Input**: what it listens to. **OUT** (default) is the voice's output, before the effects. **A** to **F** is an
   operator's output after its envelope and before its Pan and Out, so an operator used only as a modulator can be
-  followed too. **Filter 1**, **Filter 2**, **Shaper 1** and **Shaper 2** take a filter's or a shaper's output. Inputs
-  that are switched off are listed faintly; you can still pick them, but they give nothing until switched on.
+  followed too. **Filter 1**, **Filter 2**, **Shaper 1** and **Shaper 2** take a filter's or a shaper's output.
+  **Master** is the plugin's output, after the effects and Volume. Inputs that are switched off are listed faintly; you
+  can still pick them, but they give nothing until switched on.
 - **PEAK** | **RMS**: follows the peaks (default) or the average level. Both read a full-scale sine as 100 %.
 - **Attack** and **Release**: how fast it rises and falls, 0 ms to 10 s. A new Follower starts at 5 ms and 150 ms.
 - **Gain**: −36 to +36 dB before the output is limited to 0–100 %. Raise it to follow quiet sounds.
@@ -856,9 +858,10 @@ A Follower is an envelope follower: it turns how loud a voice's own sound is int
 
 The display traces the most recent note's level over about the last second.
 
-Each new note starts its Follower at 0; a legato note carries it on. A Follower can modulate what it listens to, for
-example the level of the operator it follows. It responds about a millisecond late, so with very short times and a
-large depth such a loop can fluctuate slightly.
+Each new note starts its Follower at 0; a legato note carries it on. On **Master**, the Follower does not restart with
+new notes, and it continues while the effects ring out. A Follower can modulate what it listens to, for example the
+level of the operator it follows. It responds about a millisecond late, so with very short times and a large depth such
+a loop can fluctuate slightly.
 
 ### Macros
 

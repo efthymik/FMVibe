@@ -843,6 +843,7 @@ inline Rect followerModeButton(Rect card, int rms) {
     const Rect list = followerInputButton(card);
     return {card.x + 146.0f + rms * (card.w - 162.0f) * 0.5f, list.y, (card.w - 162.0f) * 0.5f, list.h};
 }
+constexpr float kFollowerInputRow = 20.0f; // its list's, which then ends inside the editor with the keyboard collapsed
 constexpr int kFollowerKnobs = 4;
 constexpr float kFollowerKnobD = 30.0f; // as an LFO card's, which leaves them room between the list and the trace
 inline Point followerKnob(Rect card, int knob) {
@@ -1212,13 +1213,14 @@ inline Rect listStepButton(Rect button, int dir) {
             button.h - 2.0f};
 }
 
-inline Rect listMenu(Rect button, int count) {
-    return {button.x, button.bottom() + 4.0f, button.w, 8.0f + count * 22.0f};
+constexpr float kListRow = 22.0f;
+inline Rect listMenu(Rect button, int count, float row = kListRow) {
+    return {button.x, button.bottom() + 4.0f, button.w, 8.0f + count * row};
 }
 
-inline Rect listMenuItem(Rect button, int count, int item) {
-    const Rect menu = listMenu(button, count);
-    return {menu.x + 4.0f, menu.y + 4.0f + item * 22.0f, menu.w - 8.0f, 22.0f};
+inline Rect listMenuItem(Rect button, int count, int item, float row = kListRow) {
+    const Rect menu = listMenu(button, count, row);
+    return {menu.x + 4.0f, menu.y + 4.0f + item * row, menu.w - 8.0f, row};
 }
 
 // The scrollbars under the card rows: thin tracks along the panels' bottom edges.

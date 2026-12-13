@@ -568,8 +568,10 @@ private:
     void paintSources(Canvas &c);
     void paintSource(Canvas &c, float card, int source);
     void paintEnvelope(Canvas &c, Rect r, int env, Color color, bool live) override;
-    // A Follower card's trace (see followTrace_), and whether what a Follower follows is switched on (OUT always is).
+    // A Follower card's trace (see followTrace_), whether it moves along, the place holding one, and whether what a
+    // Follower follows is switched on (OUT and Master always are).
     void paintFollowerTrace(Canvas &c, Rect r, int source, Color color);
+    bool followerMoves(const Telemetry &t, int source) const;
     bool followInputOn(FollowInput input) const;
     // The values of the envelope handle `w` (hovered or dragged), at its display's top right over everything else.
     void paintEnvReadout(Canvas &c, const Widget &w);
@@ -868,7 +870,7 @@ private:
     }
     bool metering_ = false;                  // the output meter showed something when last polled
     // Each Follower source's trace: what the newest voice got from it at the last kFollowTrace polls while notes
-    // played, round a ring whose newest is at followHead_.
+    // played (and on the Master input, while the effects rang out), round a ring whose newest is at followHead_.
     static constexpr int kFollowTrace = 64;
     std::array<std::array<float, kFollowTrace>, kMaxSources> followTrace_{};
     std::array<int, kMaxSources> followHead_{};

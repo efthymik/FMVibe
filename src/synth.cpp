@@ -472,6 +472,7 @@ void Synth::reset() {
     outPeak_ = {};
     clipHold_ = 0.0;
     outScope_ = {};
+    masterFollowers_ = {};
 }
 
 void Synth::advanceLfo(Lfo &lfo, double hz, uint32_t frames, uint32_t &rng, bool oneShot, double chaos,
@@ -816,6 +817,7 @@ void Synth::allSoundOff(int channel) {
 }
 
 void Synth::silence() {
+    masterFollowers_ = {}; // the next patch's hear it from its first note
     if (activeVoiceCount() > 0 || effectsRinging() || holdsKeys() || seq_.sounding())
         allSoundOff(-1);
 }
@@ -1188,11 +1190,14 @@ void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamVa
     changedCount_ = 0;
     // Anchored LFOs go to where the transport stands: it may have jumped since the last render().
     runSharedLfos(params, newestVoice(), 0, 0);
+    findMasterFollowers(params);
     for (uint32_t done = 0; done < frames; done += kControlBlock) {
         const uint32_t n = std::min(kControlBlock, frames - done);
         for (int sh = 0; sh < kShapers; ++sh) // a drawn curve glides to new points, block by block
             if (clipMode(params[shaperParams(kFxSlots + sh).mode]) == ClipMode::Custom)
                 shaperTables_[sh].advance(n / sampleRate_);
+        if (masterFollowing_ != 0)
+            runMasterFollowers(params, newestVoice());
         // The voices add up at their own rate, which comes down to the host's
         // before the effects. With no voice sounding, the way down starts from
         // silence again: voices end only once they are quiet, or when choked,
@@ -1327,6 +1332,8 @@ void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamVa
             left[s] = static_cast<float>(left[s] * volumeGain_);
             right[s] = static_cast<float>(right[s] * volumeGain_);
         }
+        if (masterFollowing_ != 0)
+            hearMaster(left + done, right + done, n);
     }
     meterOutput(left, right, frames);
     if (analyzing_)
@@ -1466,7 +1473,8 @@ void Synth::startFxTail(const Voice &v, const ParamValues &params) {
     fxTail_.auxOut = v.auxOut;
     std::fill_n(fxTail_.auxOut.begin() + kOpSource, kOps, 0.0); // the voice's operators have stopped
     fxTail_.rng = v.rng;
-    // The LFOs' slots are worked out again each block; the other sources' keep what they gave last.
+    // The LFOs' slots and those of the Followers on the Master input are worked out again each block; the other
+    // sources' keep what they gave last.
     fxTail_.heldCount = 0;
     const int volume = paramIndex(GlobalParam::Volume);
     for (int m = 0; m < v.slotModCount; ++m) {
@@ -1474,7 +1482,8 @@ void Synth::startFxTail(const Voice &v, const ParamValues &params) {
         if ((mod.index < kFxBase || mod.index >= kShapeBase) && mod.index != volume && !isSeqFeel(mod.index))
             continue;
         const int source = mod.slot / kSlots;
-        if (source < kMaxSources && runsLfo(sourceType(params[paramIndex(source, SourceParam::Type)])))
+        if (source < kMaxSources && (runsLfo(sourceType(params[paramIndex(source, SourceParam::Type)])) ||
+                                     (masterFollowing_ >> source & 1u) != 0))
             continue;
         // The voice's operators have stopped: nothing of a moment of their wave stays held, as a source or an aux.
         if (isOpSource(source) ||
@@ -1490,10 +1499,39 @@ int Synth::fxTailBlock(const ParamValues &params, uint32_t frames) {
     if (!sharedSlotsReady_)
         shareSlots(params);
     const int volume = paramIndex(GlobalParam::Volume);
-    int count = fxTail_.heldCount;
-    std::copy_n(fxTail_.held.begin(), count, fxTailMods_.begin());
+    int count = 0;
+    for (int m = 0; m < fxTail_.heldCount; ++m) {
+        const int source = fxTail_.held[m].slot / kSlots;
+        if (source >= kMaxSources || !(masterFollowing_ >> source & 1u)) // one set to Master in the tail comes below
+            fxTailMods_[count++] = fxTail_.held[m];
+    }
     fxTail_.lfoMask = 0;
+    // What a source's slots add to the effects, Volume and the sequencer's feel; whether it modulates any of them.
+    auto addSlots = [&](int s, double swing, bool bipolar) {
+        bool moves = false;
+        for (int k = 0; k < sharedSlotCount_[s]; ++k) {
+            const SharedSlot &slot = sharedSlots_[s][k];
+            if ((slot.target < kFxBase || slot.target >= kShapeBase) && slot.target != volume && !isSeqFeel(slot.target))
+                continue;
+            const double amount = hostValue(params, slotAmountIndex(s, slot.slot));
+            if (amount == 0.0)
+                continue;
+            const double scale =
+                slot.voiceAux >= 0 ? slot.scale * auxScale(slot.auxDepth, fxTail_.auxOut[slot.voiceAux]) : slot.scale;
+            fxTailMods_[count++] = {slot.target, slotCurveValue(swing, slot.curve, bipolar) * amount * scale * slot.range,
+                                    s * kSlots + slot.slot};
+            moves = true;
+        }
+        return moves;
+    };
     for (int s = 0; s < kMaxSources; ++s) {
+        if (masterFollowing_ >> s & 1u) { // a Follower on what the effects still put out
+            const bool bipolar = sourceBipolar(get, s);
+            const double out = masterFollowers_[s].out;
+            fxTail_.auxOut[s] = out;
+            addSlots(s, bipolar ? out - 0.5 : out, bipolar);
+            continue;
+        }
         if (!runsLfo(sourceType(params[paramIndex(s, SourceParam::Type)])) || params[sourceEnabledIndex(s)] < 0.5)
             continue;
         // A free or anchored LFO goes on along its shared clock, as a voice's would; another from where it stood. A
@@ -1514,20 +1552,8 @@ int Synth::fxTailBlock(const ParamValues &params, uint32_t frames) {
             value = curveSlew(fxTail_.follow[s], value, get(paramIndex(s, SourceParam::CurveSlew)), false, frames);
         const bool bipolar = sourceBipolar(get, s);
         fxTail_.auxOut[s] = 0.5 * (value + 1.0);
-        const double swing = bipolar ? 0.5 * value : 0.5 * (value + 1.0);
-        for (int k = 0; k < sharedSlotCount_[s]; ++k) {
-            const SharedSlot &slot = sharedSlots_[s][k];
-            if ((slot.target < kFxBase || slot.target >= kShapeBase) && slot.target != volume && !isSeqFeel(slot.target))
-                continue;
-            const double amount = hostValue(params, slotAmountIndex(s, slot.slot));
-            if (amount == 0.0)
-                continue;
-            const double scale =
-                slot.voiceAux >= 0 ? slot.scale * auxScale(slot.auxDepth, fxTail_.auxOut[slot.voiceAux]) : slot.scale;
-            fxTailMods_[count++] = {slot.target, slotCurveValue(swing, slot.curve, bipolar) * amount * scale * slot.range,
-                                    s * kSlots + slot.slot};
+        if (addSlots(s, bipolar ? 0.5 * value : 0.5 * (value + 1.0), bipolar))
             fxTail_.lfoMask |= 1u << s;
-        }
         if (!free)
             advanceLfo(lfo, lfoHz(get, s, tempo_), frames, fxTail_.rng, lfoOneShot(get, s),
                        get(paramIndex(s, SourceParam::RandomChaos)), loop, &fxTail_.curveReleases[s]);
@@ -1886,6 +1912,8 @@ void Synth::telemetry(Telemetry &out) const {
             out.lfoRates[s] = static_cast<float>(freeLfos_[s].hz);
             out.lfoFrom[s] = static_cast<float>(freeLfos_[s].from);
             out.lfoTo[s] = static_cast<float>(freeLfos_[s].held);
+            if (masterFollowing_ >> s & 1u) // and the Followers on the Master input go on hearing it
+                out.sources[s] = static_cast<float>(masterFollowers_[s].out);
         }
         // What the last voice's modulation adds to the effects as they ring out, where the editor's knobs show it.
         if (fxTail_.on) {
@@ -3112,17 +3140,17 @@ FMVIBE_NOINLINE double Synth::curveSlew(double &out, double in, double slew, boo
 
 // The Followers' work is out of renderBlock(), as only some patches have one: in it, it made the voices of every patch
 // slower.
-FMVIBE_NOINLINE double Synth::runFollower(Voice &v, int s, const double *p, uint32_t hostFrames) const {
+template <class Get>
+double Synth::moveFollower(Follower &f, int s, const Get &get, int perHostFrame, uint32_t hostFrames) const {
     // How loud its input was over the last block (a new note's first block heard nothing yet), times its Gain, which it
     // moves toward through Attack while that is louder and Release while quieter: the host's frames that block took,
     // whatever the oversampling.
-    Follower &f = v.followers[s];
     double level = 0.0;
     if (f.frames > 0)
-        level = p[paramIndex(s, SourceParam::FollowRms)] >= 0.5 ? std::sqrt(2.0 * f.sumSq / f.frames) : f.peak;
-    level = std::clamp(level * std::pow(10.0, p[paramIndex(s, SourceParam::FollowGain)] / 20.0), 0.0, 1.0);
-    const double time = envTimeFromNorm(p[paramIndex(s, level > f.out ? SourceParam::Attack : SourceParam::Release)]);
-    const double heard = f.frames > 0 ? static_cast<double>(f.frames) / oversampling_ : hostFrames;
+        level = get(paramIndex(s, SourceParam::FollowRms)) >= 0.5 ? std::sqrt(2.0 * f.sumSq / f.frames) : f.peak;
+    level = std::clamp(level * std::pow(10.0, get(paramIndex(s, SourceParam::FollowGain)) / 20.0), 0.0, 1.0);
+    const double time = envTimeFromNorm(get(paramIndex(s, level > f.out ? SourceParam::Attack : SourceParam::Release)));
+    const double heard = f.frames > 0 ? static_cast<double>(f.frames) / perHostFrame : hostFrames;
     f.out = time <= 0.0 ? level : level + (f.out - level) * std::exp(-heard / (time * sampleRate_));
     if (f.out < 1e-20) // no denormals as it falls toward silence (WebAssembly doesn't flush them)
         f.out = 0.0;
@@ -3132,12 +3160,112 @@ FMVIBE_NOINLINE double Synth::runFollower(Voice &v, int s, const double *p, uint
     return f.out;
 }
 
+void Synth::FollowTap::setLowCut(double hz, double rate) {
+    cut = hz > 0.0 && hz < 0.45 * rate;
+    if (!cut) {
+        f->cut = {};
+        return;
+    }
+    const double g = std::tan(std::numbers::pi * hz / rate);
+    k = std::numbers::sqrt2;
+    a1 = 1.0 / (1.0 + g * (g + k));
+    a2 = g * a1;
+    a3 = g * a2;
+}
+
+inline void Synth::FollowTap::hear(const double *x, int channels) const {
+    double peak = 0.0, sq = 0.0;
+    for (int c = 0; c < channels; ++c) {
+        double y = x[c];
+        if (cut) {
+            std::array<double, 2> &ic = f->cut[c];
+            const double v3 = y - ic[1];
+            const double v1 = a1 * ic[0] + a2 * v3;
+            const double v2 = ic[1] + a2 * ic[0] + a3 * v3;
+            ic[0] = 2.0 * v1 - ic[0];
+            ic[1] = 2.0 * v2 - ic[1];
+            y = y - k * v1 - v2;
+        }
+        peak = std::max(peak, std::abs(y));
+        sq += y * y;
+    }
+    f->peak = std::max(f->peak, peak);
+    f->sumSq += sq / channels;
+}
+
+void Synth::FollowTap::endBlock(uint32_t frames) const {
+    f->frames += frames;
+    for (std::array<double, 2> &ic : f->cut) // no denormals as it rings out
+        for (double &state : ic)
+            if (std::abs(state) < 1e-20)
+                state = 0.0;
+}
+
+FMVIBE_NOINLINE double Synth::runFollower(Voice &v, int s, const double *p, uint32_t hostFrames,
+                                          uint32_t &following) const {
+    if (masterFollowing_ >> s & 1u)
+        return masterFollowers_[s].out;
+    following |= 1u << s;
+    return moveFollower(v.followers[s], s, [p](int i) { return p[i]; }, oversampling_, hostFrames);
+}
+
+void Synth::findMasterFollowers(const ParamValues &params) {
+    const uint32_t were = masterFollowing_;
+    masterFollowing_ = 0;
+    for (int s = 0; s < kMaxSources; ++s)
+        if (sourceType(params[paramIndex(s, SourceParam::Type)]) == SourceType::Follower &&
+            params[sourceEnabledIndex(s)] >= 0.5 &&
+            stepped(params[paramIndex(s, SourceParam::FollowInput)], static_cast<int>(FollowInput::Count) - 1) ==
+                static_cast<int>(FollowInput::Master))
+            masterFollowing_ |= 1u << s;
+    if (const uint32_t gone = were & ~masterFollowing_; gone != 0) // switched off or on another input
+        for (int s = 0; s < kMaxSources; ++s)
+            if (gone >> s & 1u)
+                masterFollowers_[s] = {}; // it starts from 0 again
+}
+
+FMVIBE_NOINLINE void Synth::runMasterFollowers(const ParamValues &params, const Voice *newest) {
+    masterTapCount_ = 0;
+    // Its params as the effects' are: what is set, the host's and the macros' modulation and the newest voice's.
+    auto get = [&](int i) {
+        double value = params[i] + globalMod_[i] + macroMod_[i];
+        if (newest) {
+            value += newest->mod[i];
+            for (int m = 0; m < newest->slotModCount; ++m)
+                if (newest->slotMods[m].index == i)
+                    value += newest->slotMods[m].offset;
+        }
+        return std::clamp(value, table_[i].min, table_[i].max);
+    };
+    for (int s = 0; s < kMaxSources; ++s) {
+        if (!(masterFollowing_ >> s & 1u))
+            continue;
+        moveFollower(masterFollowers_[s], s, get, 1, 0);
+        FollowTap &t = masterTaps_[masterTapCount_++];
+        t.f = &masterFollowers_[s];
+        t.setLowCut(cutoffOrOffHz(get(paramIndex(s, SourceParam::FollowLowCut))), sampleRate_);
+    }
+}
+
+FMVIBE_NOINLINE void Synth::hearMaster(const float *left, const float *right, uint32_t frames) {
+    for (int n = 0; n < masterTapCount_; ++n) {
+        const FollowTap &t = masterTaps_[n];
+        for (uint32_t i = 0; i < frames; ++i) {
+            // One that isn't a number would stay in the filter and the level for good.
+            const double x[2]{std::isfinite(left[i]) ? left[i] : 0.0f, std::isfinite(right[i]) ? right[i] : 0.0f};
+            t.hear(x, 2);
+        }
+        t.endBlock(frames);
+    }
+}
+
 FMVIBE_NOINLINE void Synth::startFollowers(Voice &v, const double *p, uint32_t following) {
     followCount_ = 0;
     for (int s = 0; s < kMaxSources; ++s) {
         if (!(following >> s & 1u))
             continue;
-        const int input = stepped(p[paramIndex(s, SourceParam::FollowInput)], static_cast<int>(FollowInput::Count) - 1);
+        const int input =
+            stepped(p[paramIndex(s, SourceParam::FollowInput)], static_cast<int>(FollowInput::Shaper2)); // not Master
         FollowTap &t = followTaps_[followCount_++];
         t.f = &v.followers[s];
         const int at = input - static_cast<int>(FollowInput::OpA);
@@ -3145,54 +3273,21 @@ FMVIBE_NOINLINE void Synth::startFollowers(Voice &v, const double *p, uint32_t f
                : at < kOps                                  ? &v.ops[at].out
                : at < kOps + kFilters                       ? &v.filterOut[at - kOps]
                                                             : &v.shaperOut[at - kOps - kFilters];
-        const double hz = cutoffOrOffHz(p[paramIndex(s, SourceParam::FollowLowCut)]);
-        t.cut = hz > 0.0 && hz < 0.45 * rate_;
-        if (!t.cut) {
-            t.f->cut = {};
-            continue;
-        }
-        const double g = std::tan(std::numbers::pi * hz / rate_);
-        t.k = std::numbers::sqrt2;
-        t.a1 = 1.0 / (1.0 + g * (g + t.k));
-        t.a2 = g * t.a1;
-        t.a3 = g * t.a2;
+        t.setLowCut(cutoffOrOffHz(p[paramIndex(s, SourceParam::FollowLowCut)]), rate_);
     }
 }
 
 FMVIBE_NOINLINE void Synth::hearFollowers(double left, double right) {
-    const std::array<double, 2> out{left, right};
+    const double out[2]{left, right};
     for (int n = 0; n < followCount_; ++n) {
         const FollowTap &t = followTaps_[n];
-        const int heard = t.in ? 1 : 2; // channels
-        double peak = 0.0, sq = 0.0;
-        for (int c = 0; c < heard; ++c) {
-            double x = t.in ? *t.in : out[c];
-            if (t.cut) {
-                std::array<double, 2> &ic = t.f->cut[c];
-                const double v3 = x - ic[1];
-                const double v1 = t.a1 * ic[0] + t.a2 * v3;
-                const double v2 = ic[1] + t.a2 * ic[0] + t.a3 * v3;
-                ic[0] = 2.0 * v1 - ic[0];
-                ic[1] = 2.0 * v2 - ic[1];
-                x = x - t.k * v1 - v2;
-            }
-            peak = std::max(peak, std::abs(x));
-            sq += x * x;
-        }
-        t.f->peak = std::max(t.f->peak, peak);
-        t.f->sumSq += sq / heard;
+        t.hear(t.in ? t.in : out, t.in ? 1 : 2);
     }
 }
 
 FMVIBE_NOINLINE void Synth::finishFollowers(uint32_t frames) {
-    for (int n = 0; n < followCount_; ++n) {
-        Follower &f = *followTaps_[n].f;
-        f.frames += frames;
-        for (std::array<double, 2> &ic : f.cut) // no denormals as it rings out
-            for (double &state : ic)
-                if (std::abs(state) < 1e-20)
-                    state = 0.0;
-    }
+    for (int n = 0; n < followCount_; ++n)
+        followTaps_[n].endBlock(frames);
 }
 
 // Out of renderBlock(), as only some patches play a Rate/Level envelope. Switched to another, its AHDSR (or its drawn
@@ -3388,7 +3483,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         runOpSources(v, params);
     // Empty places and switched-off sources stand still and modulate nothing.
     auto get = [&p](int i) { return p[i]; };
-    uint32_t following = 0; // the places holding a Follower that is on, a bit each
+    uint32_t following = 0; // the places holding a Follower that is on and hears the voice, a bit each
     static_assert(kMaxSources <= 32);
     for (int s = 0; s < kMaxSources; ++s) {
         const SourceType type = sourceType(p[paramIndex(s, SourceParam::Type)]);
@@ -3423,8 +3518,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             continue;
         }
         if (type == SourceType::Follower) {
-            following |= 1u << s;
-            const double out = runFollower(v, s, p, hostFrames);
+            const double out = runFollower(v, s, p, hostFrames, following);
             collectSlots(s, out, out, out - 0.5, p[paramIndex(s, SourceParam::Bipolar)] >= 0.5);
             continue;
         }

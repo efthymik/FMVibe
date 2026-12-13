@@ -207,6 +207,7 @@ STR(FollowInputFilter1, "Filter 1")
 STR(FollowInputFilter2, "Filter 2")
 STR(FollowInputShaper1, "Shaper 1")
 STR(FollowInputShaper2, "Shaper 2")
+STR(FollowInputMaster, "Master") // what the synth puts out, after the effects and Volume
 STR(FollowPeak, "PEAK") // a Follower's two ways of measuring a level
 STR(FollowRms, "RMS")
 STR(MidiInputCc, "CC") // what a MIDI source follows: a controller

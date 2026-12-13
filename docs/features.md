@@ -360,8 +360,9 @@ What the plugin does and how its editor works, in full. Building and installing 
   - **Follower**: an envelope follower. In each voice, it follows how loud that voice's own sound is at its
     **Input**: **OUT** (to begin with: the voice's sum that goes on to the effects, both sides), an operator's output
     (**A**–**F**: after its envelope, before its Pan and Out, so one that only modulates can be followed too), or a
-    filter's or a shaper's (**Filter 1**, **Filter 2**, **Shaper 1**, **Shaper 2**: after its Mix, before its Out). An
-    input that is switched off puts out nothing. It measures each 32-sample block's **Peak** (to begin with) or
+    filter's or a shaper's (**Filter 1**, **Filter 2**, **Shaper 1**, **Shaper 2**: after its Mix, before its Out), or
+    **Master**, what the synth puts out after the effects and Volume (below). An input that is switched off puts out
+    nothing. It measures each 32-sample block's **Peak** (to begin with) or
     **RMS** (times √2, so a sine reads the same either way) at the voice's own rate, oversampled, after a 12 dB
     high-pass at **Low Cut** (Off, to begin with, up to 5 kHz) so it can follow what is above it, times its **Gain**
     (−36 to +36 dB, 0 to begin with), held to 0–100 % (full scale, an operator at its full level, is 100 %). It moves
@@ -374,8 +375,14 @@ What the plugin does and how its editor works, in full. Building and installing 
     carries it on, as does one joining a held note in poly legato, from the held voice's. Once a voice's sound is
     over, it falls by its Release; it doesn't keep a released voice running, as a mod envelope does. Through the
     newest voice it reaches the effects, as the other sources do, and once the last voice has ended its modulation
-    of them keeps the value it last gave while they ring out. A Follower that is switched off measures nothing, so
-    it costs nothing. It starts unipolar.
+    of them keeps the value it last gave while they ring out. On **Master**, there is one for every voice, since they
+    all hear the same: a new note takes it where it stands, its own fields take the newest voice's modulation, it
+    measures at the host's rate, both sides, and once the last voice has ended it goes on following the effects as
+    they ring out, moving what it modulates of them (a reverb ducked while it is loud comes up as its tail falls). Its
+    loop goes through the effects and Volume, a block late too, and stays within its range likewise. The CLAP plugin
+    asks the host to go on processing until it has fallen (below -80 dB), so that it doesn't stand still with the
+    next note starting from there, and a patch loaded starts it at 0. A Follower that is switched off measures
+    nothing, so it costs nothing. It starts unipolar.
   A new Random source starts bipolar, as an LFO does, and a MIDI source unipolar. The browser demo takes no MIDI, so there a MIDI source stays at 0. A new
   instance has none; each one added starts
   switched on, and a source that is switched off stands still and modulates nothing, but keeps its targets. Each
@@ -419,8 +426,9 @@ What the plugin does and how its editor works, in full. Building and installing 
   LFO on a filter after a long reverb keeps sweeping the reverb's tail: a Free or Anchor LFO along its shared clock,
   a Retrigger or One-Shot one carrying on from where the voice left it (a Curve in Sustain, let go with its voice,
   playing on to its curve's end), its own params as every voice has them
-  (what is set, with the host's and the macros' modulation); the other sources' modulations keep what they last
-  gave. Once the effects have put out silence (below -100 dB) for a second, the effects' params go back to their
+  (what is set, with the host's and the macros' modulation), and a Follower on Master following the tail itself; the
+  other sources' modulations keep what they last gave. Once the effects have put out silence (below -100 dB) for a
+  second, the effects' params go back to their
   knobs, where nothing is heard, and a new note takes over from its first block. The voice itself still ends, and
   reports its note's end, as it did. Meanwhile an LFO that modulates the effects this way shows running on its card,
   its dot moving along as it did under the note (a Random source's glides too), until the tail stops.
@@ -2339,15 +2347,16 @@ what it started goes on.
   Pressure or Slide, where an LFO's shape is; its tooltip says what the input follows), and right of it its CC stepper
   (while its input is a controller) and Slew; under them, both cards'
   display is a bar of what the newest voice gets now (from the middle while the source is bipolar), with its value.
-  A Follower card has its input's list (OUT, A to F, Filter 1 and 2, Shaper 1 and 2; those switched off listed
-  faintly, though they can be picked; its tooltip says what the input follows, and whether it is off) and right of
-  it **PEAK** | **RMS**; under them its **Attack**, **Release**, **Gain** and **Low Cut** knobs in a row, as an
+  A Follower card has its input's list (OUT, A to F, Filter 1 and 2, Shaper 1 and 2, Master; those switched off
+  listed faintly, though they can be picked; its tooltip says what the input follows, and whether it is off) and right
+  of it **PEAK** | **RMS**; under them its **Attack**, **Release**, **Gain** and **Low Cut** knobs in a row, as an
   envelope card's (a double-click puts Low Cut back to Off); and under those a trace across the card of what the
   newest voice got from it over about the last second, filled from the bottom under a dashed line at full scale, a
-  dot at its newest point while notes play. It moves with each poll while notes play, repainting its card alone,
-  stands still while none do, and starts empty for another Follower in its place and for another patch
-  (`Controller::patchLoads()`). Its list, level with the other cards' and longer than the panel, reaches on over the
-  keyboard strip.
+  dot at its newest point while notes play. It moves with each poll while notes play (on Master, while the effects
+  ring out too), repainting its card alone, stands still while none do, and starts empty for another Follower in its
+  place and for another patch (`Controller::patchLoads()`). Its list, level with the other cards' and longer than the
+  panel, reaches on over the keyboard strip, its rows a little lower than other lists' so that it ends inside the
+  editor with the strip collapsed too.
   Below, the sources' cards show four at a time, and after the last one, while there is room for more, a dashed
   card with a plus, **Add Source**, as tall as the cards, opens the list of source types at the mouse, moved back
   inside the editor where it would reach past an edge (Envelope, LFO, Curve,

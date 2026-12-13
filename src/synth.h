@@ -355,6 +355,12 @@ public:
         return effects_->ringing() ||
                (effects_->hearsEffect() && (!dcBlockers_[0].rungOut() || !dcBlockers_[1].rungOut()));
     }
+    // Whether a Follower on the Master input is still falling after the last sound: asleep, it would stand where it was
+    // and the next note would start from there.
+    bool followersFalling() const {
+        return std::any_of(masterFollowers_.begin(), masterFollowers_.end(),
+                           [](const Follower &f) { return f.out > kFollowFloor; });
+    }
     // Whether the voice filters, parametric EQs and filter effects measure their output for the editor, as do the effects
     // graph's ports, and the output scope captures the output (see kOutScopeBins). Switched off, the scope forgets what it took.
     void setAnalyzing(bool on) {
@@ -463,6 +469,8 @@ private:
 
     // A Follower source in a voice (see SourceType::Follower): what it puts out, 0..1, and what the voice's samples at
     // its input came to since the sources last ran, at the voice's own rate; and its Low Cut's high-pass, a channel each.
+    // (One on the Master input is the synth's, at the host's rate: see masterFollowers_.)
+    static constexpr double kFollowFloor = 1e-4; // -80 dB: as good as fallen to nothing (see followersFalling())
     struct Follower {
         double out = 0.0;
         double peak = 0.0;  // the loudest sample
@@ -918,11 +926,19 @@ private:
         const double *in = nullptr;
         bool cut = false;
         double k = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+        void setLowCut(double hz, double rate); // 0 for none
+        void hear(const double *x, int channels) const; // a sample, a channel each
+        void endBlock(uint32_t frames) const;
     };
     std::array<FollowTap, kMaxSources> followTaps_{};
     int followCount_ = 0;
-    // What the Follower in place `s` puts out this block, from what it heard over the last one.
-    double runFollower(Voice &v, int s, const double *p, uint32_t hostFrames) const;
+    // Moves a Follower on from what it heard over the last block, `perHostFrame` samples a host frame, its fields in
+    // place `s` read through `get`; what it puts out then.
+    template <class Get>
+    double moveFollower(Follower &f, int s, const Get &get, int perHostFrame, uint32_t hostFrames) const;
+    // What the Follower in place `s` puts out this block, from what it heard over the last one; one that hears the
+    // voice sets its bit in `following`, one on the Master input puts out what every voice's does.
+    double runFollower(Voice &v, int s, const double *p, uint32_t hostFrames, uint32_t &following) const;
     // Sets up the taps of the places in `following`, a bit each; then takes each sample the voice plays (its OUT's two
     // channels); then ends the block.
     void startFollowers(Voice &v, const double *p, uint32_t following);
@@ -1354,6 +1370,19 @@ private:
     // The patch's own tuning, key by key, worked out again as its params change (see render()). Last too, so as not to
     // move the fields the voices read.
     TuningTable patchTuning_;
+    // The Followers on the Master input (FollowInput::Master), which hear what render() puts out, after the effects
+    // and Volume: one a place for every voice, as the free LFOs' clocks are, their params as the newest voice has them.
+    // They go on as the effects ring out, and what they modulate there with them (see fxTailBlock()). masterFollowing_
+    // is the places holding one that is on, a bit each; the others' rest at 0. Last, as only some patches have one.
+    uint32_t masterFollowing_ = 0;
+    std::array<Follower, kMaxSources> masterFollowers_{};
+    std::array<FollowTap, kMaxSources> masterTaps_{};
+    int masterTapCount_ = 0;
+    void findMasterFollowers(const ParamValues &params);
+    // For the next control block: what each puts out, from what it heard over the last one, and its tap; then what that
+    // block came out as.
+    void runMasterFollowers(const ParamValues &params, const Voice *newest);
+    void hearMaster(const float *left, const float *right, uint32_t frames);
 };
 
 } // namespace fmvibe

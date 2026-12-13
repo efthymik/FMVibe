@@ -13365,7 +13365,7 @@ void testFollowerSource(const std::filesystem::path &dir, Renderer &renderer) {
     const int input = paramIndex(0, SourceParam::FollowInput);
     const int count = static_cast<int>(FollowInput::Count);
     auto entry = [&](FollowInput which) {
-        return detail::listMenuItem(button, count, static_cast<int>(which)).center();
+        return detail::listMenuItem(button, count, static_cast<int>(which), detail::kFollowerInputRow).center();
     };
     click(view, button.center());
     view.mouseMove(entry(FollowInput::OpC), {});
@@ -13380,6 +13380,25 @@ void testFollowerSource(const std::filesystem::path &dir, Renderer &renderer) {
     view.undo();
     check(inputListShot && onC && onFilter && undone && model.value(input) == static_cast<double>(FollowInput::Out),
           "a Follower card's input list picks an operator and a filter, undoably");
+
+    // Its last entry, Master: in the list and inside the editor with the keyboard strip collapsed too, its shortest.
+    auto pickMaster = [&](const char *name) {
+        click(view, button.center());
+        view.mouseMove(entry(FollowInput::Master), {});
+        const bool shot = renderer.save(view, dir / name);
+        const bool inside = detail::listMenu(button, count, detail::kFollowerInputRow).bottom() <= view.height();
+        click(view, entry(FollowInput::Master));
+        const bool picked = model.value(input) == static_cast<double>(FollowInput::Master);
+        view.undo();
+        return shot && inside && picked && model.value(input) == static_cast<double>(FollowInput::Out);
+    };
+    const bool tall = pickMaster("11r-follower-input-list-master.png");
+    model.ui.keysCollapsed = true;
+    view.poll();
+    const bool shortest = pickMaster("11r-follower-input-list-master-short.png");
+    model.ui.keysCollapsed = false;
+    view.poll();
+    check(tall && shortest, "a Follower card's input list picks Master, with the keyboard strip collapsed too");
 
     const int rms = paramIndex(0, SourceParam::FollowRms);
     click(view, detail::followerModeButton(card, 1).center());
@@ -13460,6 +13479,27 @@ void testFollowerSource(const std::filesystem::path &dir, Renderer &renderer) {
     check(removed && again && loadSeen && stays != empty && another == empty && loudAgain == stays && loaded == empty,
           "a Follower's trace stays as its notes end, and starts empty for another Follower in its place and another "
           "patch");
+    // On Master, it goes on moving through the effects' tail, and stands still once that is over; on OUT it doesn't.
+    auto movesInTail = [&](FollowInput which) {
+        model.values[input] = static_cast<double>(which);
+        model.clearHistory(); // an empty trace
+        view.poll();
+        model.live = Telemetry{};
+        model.live.fxTail = true;
+        model.live.sources[0] = 0.9f;
+        for (int i = 0; i < 80; ++i)
+            view.poll();
+        return shows(which == FollowInput::Master ? "11t-follower-trace-tail.png" : "11t-follower-trace-no-tail.png");
+    };
+    const uint32_t tailOnOut = movesInTail(FollowInput::Out), tailOnMaster = movesInTail(FollowInput::Master);
+    endNotes();
+    const uint32_t overStays = shows("11t-follower-trace-tail-over.png");
+    model.values[input] = static_cast<double>(FollowInput::Out);
+    view.poll();
+    std::printf("follower trace: in the tail on OUT %06x, on Master %06x, then %06x\n", tailOnOut, tailOnMaster,
+                overStays);
+    check(tailOnOut == empty && tailOnMaster == stays && overStays == stays,
+          "a Follower's trace goes on through the effects' tail on Master, and not on OUT");
     check(button.y == detail::lfoShapeButton(0.0f).y && button.y == detail::midiInputButton(card).y &&
               display.bottom() == detail::sourceDisplay(0.0f).bottom(),
           "a Follower card's list is level with the other source cards' and its trace ends where their displays do");

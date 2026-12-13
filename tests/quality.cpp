@@ -8950,7 +8950,8 @@ double followerCrossing(Engine &e, double level, bool falling, double most) {
 // oversampling factor; RMS reads a sine as the peaks do; it follows OUT, an operator that only modulates, a filter and a
 // shaper, and its Low Cut lets only what is above it through; following itself round a loop stays finite and the
 // note still ends; switched off or modulating nothing, it leaves the sound alone; it moves its target without zipper,
-// reaches the effects through the newest voice, starts each new note at 0 and carries on through a legato one.
+// reaches the effects through the newest voice, starts each new note at 0 and carries on through a legato one. On
+// Master, it follows what comes out after the effects and Volume, for every voice alike, on through the effects' tail.
 void followerChecks(const int (&factors)[4]) {
     std::printf("Follower source:\n");
     {
@@ -9129,10 +9130,10 @@ void followerChecks(const int (&factors)[4]) {
         check(finite && bounded && ended, "a Follower modulating its own input stays finite, and the note ends");
     }
     {
-        auto play = [](bool follower, bool on) {
+        auto play = [](bool follower, bool on, FollowInput input = FollowInput::Out) {
             Engine e(2);
             if (follower) {
-                followerOn(e.p, FollowInput::Out, 0.005, 0.15);
+                followerOn(e.p, input, 0.005, 0.15);
                 e.p[sourceEnabledIndex(0)] = on ? 1.0 : 0.0;
                 if (!on) { // switched off, a modulation it would have made
                     e.p[slotTargetIndex(0, 0)] = slotTargetValue(paramIndex(0, OpParam::Out));
@@ -9143,7 +9144,8 @@ void followerChecks(const int (&factors)[4]) {
             return e.render(24000);
         };
         const std::vector<float> plain = play(false, false);
-        check(play(true, false) == plain && play(true, true) == plain,
+        check(play(true, false) == plain && play(true, true) == plain &&
+                  play(true, false, FollowInput::Master) == plain && play(true, true, FollowInput::Master) == plain,
               "a Follower switched off, or modulating nothing, leaves the sound as it was");
     }
     {
@@ -9247,13 +9249,147 @@ void followerChecks(const int (&factors)[4]) {
               "held one in poly legato");
     }
     {
-        // What one costs: 16 voices of the default patch, with a Follower on OUT and without.
+        // The Master input: what comes out after the effects (a delay) and Volume, a block late, the same for every
+        // voice (a second note's hearing it from its first block), and only what is above its Low Cut.
+        auto delayed = [](ParamValues &p) {
+            p[paramIndex(0, FxParam::Type)] = static_cast<double>(FxType::Delay);
+            p[paramIndex(0, FxParam::DelaySync)] = 0.0;
+            p[paramIndex(0, FxParam::DelayTimeL)] = p[paramIndex(0, FxParam::DelayTimeR)] = normFromTime(0.05);
+            p[paramIndex(0, FxParam::DelayPingPong)] = 0.0;
+            chain(p, {0});
+            p[paramIndex(GlobalParam::Volume)] = -6.0;
+            p[paramIndex(0, OpParam::Attack)] = normFromEnvTime(0.0);
+            p[paramIndex(0, OpParam::Sustain)] = 1.0;
+        };
+        Engine e(2);
+        delayed(e.p);
+        followerOn(e.p, FollowInput::Master, 0.0, 0.0);
+        double off = 0.0, heard = 0.0, before = 0.0, second = 0.0;
+        for (int block = 0; block < 600; ++block) {
+            if (block == 0 || block == 300)
+                e.noteOn(block == 0 ? 57 : 64);
+            const std::vector<float> out = e.render(32, 32);
+            const double level = followed(e);
+            off = std::max(off, std::abs(level - std::min(before, 1.0)));
+            heard = std::max(heard, level);
+            if (block == 300)
+                second = level;
+            before = 0.0;
+            for (float x : out)
+                before = std::max(before, static_cast<double>(std::abs(x)));
+        }
+        auto cutAt2k = [&](int key) {
+            Engine c(2);
+            delayed(c.p);
+            followerOn(c.p, FollowInput::Master, 0.0, 0.0);
+            c.p[paramIndex(0, SourceParam::FollowLowCut)] = normFromCutoff(2000.0);
+            c.noteOn(key);
+            c.render(9600, 32);
+            double most = 0.0;
+            for (int block = 0; block < 100; ++block) {
+                c.render(32, 32);
+                most = std::max(most, followed(c));
+            }
+            return most;
+        };
+        const double low = cutAt2k(33), high = cutAt2k(kHigh + 12);
+        std::printf("      on Master: up to %.3f, %.2g off the output's peaks a block before, a second note's first"
+                    " block %.3f; Low Cut at 2 kHz: A1 %.4f, A7 %.3f\n",
+                    heard, off, second, low, high);
+        check(off < 1e-6 && heard > 0.05 && second > 0.01,
+              "a Follower on Master follows the output after the effects and Volume, alike in every voice");
+        check(high > 0.05 && low < 0.02 * high, "a Follower on Master leaves out what is below its Low Cut");
+    }
+    {
+        // On Master, it goes on as the effects ring out, and so does what it modulates; then it falls to nothing (the
+        // plugin awake until then), and a patch loaded clears it at once.
+        Engine e(2);
+        e.p[paramIndex(0, FxParam::Type)] = static_cast<double>(FxType::Reverb);
+        e.p[paramIndex(0, FxParam::ReverbDecay)] = normFromTime(1.0);
+        chain(e.p, {0});
+        followerOn(e.p, FollowInput::Master, 0.005, 0.1);
+        e.p[paramIndex(0, SourceParam::FollowGain)] = 12.0;
+        const int mix = paramIndex(0, FxParam::ReverbMix);
+        e.p[slotTargetIndex(0, 0)] = slotTargetValue(mix);
+        e.p[slotAmountIndex(0, 0)] = -0.5;
+        e.p[paramIndex(0, OpParam::Release)] = normFromEnvTime(0.02);
+        e.noteOn(57);
+        e.render(24000);
+        e.noteOff(57);
+        Telemetry t;
+        double first = 0.0, last = 0.0, firstMoved = 0.0, lastMoved = 0.0;
+        int tailBlocks = 0;
+        bool together = true;
+        for (int block = 0; block < 20000; ++block) {
+            e.render(32, 32);
+            e.synth().telemetry(t);
+            if (t.voices > 0)
+                continue;
+            if (!t.fxTail)
+                break;
+            last = t.sources[0];
+            lastMoved = t.modOffset[mix];
+            if (tailBlocks++ == 0) {
+                first = last;
+                firstMoved = lastMoved;
+            }
+            const ParamDef &def = paramTable()[mix];
+            together = together && std::abs(lastMoved + 0.5 * last * (def.max - def.min)) < 1e-5;
+        }
+        e.render(96000);
+        const bool fell = !e.synth().followersFalling();
+        Engine loud(2);
+        followerOn(loud.p, FollowInput::Master, 0.0, 10.0);
+        loud.noteOn(57);
+        loud.render(9600);
+        const bool awake = loud.synth().followersFalling();
+        loud.synth().silence();
+        const bool cleared = !loud.synth().followersFalling();
+        std::printf("      on Master through a reverb's tail: %.3f to %.2g over %.2f s, its target %.3f to %.2g\n",
+                    first, last, tailBlocks * 32 / kSampleRate, firstMoved, lastMoved);
+        check(first > 0.1 && last < 0.01 * first && firstMoved < -0.03 && together && tailBlocks > 100,
+              "a Follower on Master goes on following as the effects ring out, and moves what it modulates with it");
+        check(fell && awake && cleared,
+              "a Follower on Master falls to nothing once all is silent, and as a patch loads");
+    }
+    {
+        // Round a loop through the effects and the output: on Volume and a delay's Feedback, either way, at full Gain.
+        bool finite = true, bounded = true, ended = true;
+        for (int factor : factors)
+            for (double depth : {-1.0, 1.0}) {
+                Engine e(factor);
+                e.p[paramIndex(0, FxParam::Type)] = static_cast<double>(FxType::Delay);
+                chain(e.p, {0});
+                followerOn(e.p, FollowInput::Master, 0.0, 0.0);
+                e.p[paramIndex(0, SourceParam::FollowGain)] = 36.0;
+                e.p[slotTargetIndex(0, 0)] = slotTargetValue(paramIndex(GlobalParam::Volume));
+                e.p[slotAmountIndex(0, 0)] = depth;
+                e.p[slotTargetIndex(0, 1)] = slotTargetValue(paramIndex(0, FxParam::DelayFeedback));
+                e.p[slotAmountIndex(0, 1)] = depth;
+                e.noteOn(57);
+                for (int block = 0; block < 1500; ++block) {
+                    const std::vector<float> out = e.render(32, 32);
+                    for (float x : out)
+                        finite = finite && std::isfinite(x);
+                    bounded = bounded && followed(e) >= 0.0 && followed(e) <= 1.0;
+                }
+                e.noteOff(57);
+                e.render(96000);
+                Telemetry t;
+                e.synth().telemetry(t);
+                ended = ended && t.voices == 0;
+            }
+        check(finite && bounded && ended,
+              "a Follower on Master moving the output it follows stays finite, and the note ends");
+    }
+    {
+        // What one costs: 16 voices of the default patch, with a Follower on OUT, on Master and without.
         for (int factor : {1, 2}) {
-            double seconds[2];
-            for (int with = 0; with < 2; ++with) {
+            double seconds[3];
+            for (int with = 0; with < 3; ++with) {
                 Engine e(factor);
                 if (with)
-                    followerOn(e.p, FollowInput::Out, 0.005, 0.15);
+                    followerOn(e.p, with == 1 ? FollowInput::Out : FollowInput::Master, 0.005, 0.15);
                 for (int k = 0; k < 16; ++k)
                     e.noteOn(48 + k);
                 e.render(4800);
@@ -9261,8 +9397,9 @@ void followerChecks(const int (&factors)[4]) {
                 e.render(48000);
                 seconds[with] = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             }
-            std::printf("      %dx, 16 voices: %.1f ms a second of audio, %.1f ms with a Follower on OUT\n", factor,
-                        seconds[0] * 1000.0, seconds[1] * 1000.0);
+            std::printf("      %dx, 16 voices: %.1f ms a second of audio, %.1f ms with a Follower on OUT, %.1f ms on"
+                        " Master\n",
+                        factor, seconds[0] * 1000.0, seconds[1] * 1000.0, seconds[2] * 1000.0);
         }
     }
 }
