@@ -951,14 +951,22 @@ constexpr float kModListTitleH = 24.0f;
 constexpr float kModListRowStep = 24.0f; // a row is 20 px high
 constexpr int kModListRows = 6;          // shown at once; more scroll
 constexpr float kModListBarW = 8.0f;     // the room its scrollbar takes at its right
-constexpr float kModListAuxW = 126.0f;   // the aux column: its chip and a gap
+constexpr float kAuxReverseW = 20.0f;    // the switch beside an aux's chip that reverses it, and a gap after the chip
+constexpr float kModListAuxW = 126.0f + kAuxReverseW + 2.0f; // the aux column: its chip, its reverse switch and a gap
 
 // A row's aux chip, after its source's name, its x at its right end.
 inline Rect modListAuxChip(Rect row) {
-    return {row.x + 116.0f, row.y + 1.0f, kModListAuxW - 4.0f, row.h - 2.0f};
+    return {row.x + 116.0f, row.y + 1.0f, kModListAuxW - 6.0f - kAuxReverseW, row.h - 2.0f};
 }
-// The width of the aux depth on an aux's chip, before its x (in the MODS view and a pill's list alike).
+// The switch after a row's aux chip that reverses the aux (in the MODS view, see ModsPanel::widgets()).
+inline Rect modListAuxReverse(Rect row) {
+    const Rect chip = modListAuxChip(row);
+    return {chip.right() + 2.0f, chip.y, kAuxReverseW, chip.h};
+}
+// The width of the aux depth on an aux's chip, before its x (in a pill's list).
 constexpr float kAuxDepthW = 34.0f;
+// A MODS row's aux depth after its aux's chip: a slider, as its Amount's, and its number after it.
+constexpr float kAuxSliderW = 40.0f, kAuxSliderNumberW = 32.0f;
 // The aux depth's place on a pill's list row's chip, before its x.
 inline Rect modListAuxDepth(Rect row) {
     const Rect chip = modListAuxChip(row);

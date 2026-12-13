@@ -374,6 +374,7 @@ STR(ParamBipolar, "Bipolar")
 STR(ParamAux, "Aux {1}") // the source that scales a slot
 STR(ParamAuxAmount, "Amount {1}") // how much of its depth a slot keeps, 0 to 100 %
 STR(ParamAuxDepth, "Aux Depth {1}") // how far down a slot's aux can take its depth, 0 to 100 %
+STR(ParamAuxReverse, "Aux Reverse {1}") // a slot's aux turning its depth down as it rises, Off or On
 STR(ParamSlotCurve, "Curve {1}") // how a slot bends what its source puts out, -100 to 100 %
 STR(ParamLow, "Low")
 STR(ParamHigh, "High")
@@ -1433,6 +1434,7 @@ STR(MenuResume, "Resume {1} modulation")
 STR(MenuRemoveModulation, "Remove {1} modulation")
 STR(MenuRemoveAux, "Remove {1} aux") // the source scaling a modulation's depth
 STR(MenuEditAuxDepth, "Edit aux depth…") // how far down the aux can take the depth
+STR(MenuReverseAux, "Reverse aux") // checked while the aux turns the modulation down as it rises
 STR(MenuRemoveAll, "Remove all modulation")
 STR(MenuDeletePoint, "Delete point")
 STR(MenuStraighten, "Straighten")
@@ -1577,6 +1579,7 @@ STR(TipModsPickTarget, "Pick its target")
 STR(TipModsAux, "Scale depth by another source")
 STR(TipModsAuxClear, "No aux")
 STR(TipModsAuxDepth, "Aux depth {1}: drag to set, double-click for 100 %") // the aux chip's number
+STR(TipModsAuxReverse, "Reverse aux: the aux turns the modulation down") // the switch beside the aux chip
 STR(TipModsScale, "Amount: scales the depth")
 STR(TipModsCurve, "Curve {1}: drag to bend, double-click to reset")
 STR(CascadeLfos, "LFOs")

@@ -98,7 +98,9 @@ enum class WidgetKind {
     ModsCurve,    // param = the slot's curve, a = source, b = slot: a MODS row's curve, dragged up or down
     ModsAux,      // a = source, b = slot: a MODS row's aux, or + Aux; a click opens the menu of auxes
     ModsAuxClear, // a = source, b = slot: the x on a MODS row's aux
-    ModsAuxDepth, // a = source, b = slot: the aux depth on an aux's chip, dragged up and down
+    ModsAuxDepth, // a = source, b = slot: the aux depth on an aux's chip in a pill's list, dragged up and down
+    ModsAuxSlider, // a = source, b = slot: a MODS row's aux depth, a slider after its aux's chip, as Amount's
+    ModsAuxReverse, // a = source, b = slot: the switch beside an aux's chip that reverses the aux
     ModsScroll,   // the MODS view's scrollbar: drag the thumb, or click the track to jump there
     InputsScroll, // the operator page's I/O tab's scrollbar, as the MODS view's
     ModListScroll, // a pill's open list's scrollbar, as the MODS view's

@@ -132,6 +132,8 @@ void envModeIcon(Canvas &c, Point m, int mode, Color color, float scale = 1.0f);
 // A modulation's polarity, about 10 x 8 around `m`: a wave about a middle line for bipolar, humps up from a
 // baseline for unipolar, like the LFO's UNIPOLAR switch.
 void polarityIcon(Canvas &c, Point m, bool bipolar, Color color, float scale = 1.0f);
+// An aux's reverse switch (see slotAuxReverseIndex()): an arrow up beside an arrow down, about `m`.
+void auxReverseIcon(Canvas &c, Point m, Color color);
 // A plus, or a minus: the phaser's and flanger's polarity.
 void polaritySign(Canvas &c, Point m, bool minus, Color color);
 // Two speakers facing apart, about 23 x 10 around `m`: STEREO, the phaser's and flanger's sides swept apart and the

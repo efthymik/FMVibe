@@ -665,7 +665,9 @@ as a filter's.
 - **Amount**: scales the modulation's depth from 0 to 100 % (100 % by default).
 - **Aux**: an auxiliary source that scales a modulation, for example a macro fading in an LFO's vibrato, or velocity
   widening an envelope's sweep. The aux's own **depth** sets how far it can turn the modulation down: at 100 % an aux
-  at 0 silences it, at 0 % the aux does nothing.
+  at 0 silences it, at 0 % the aux does nothing. A **reversed** aux works the other way round: it turns the
+  modulation down as it rises, so at 100 % an aux at full silences it. With velocity reversed, for example, soft notes
+  get more vibrato than hard ones.
 - **Bypass**: switches a single modulation off, keeping its settings.
 
 New sources start as follows: LFOs, Random sources, Pitch Bend and the operators are bipolar; envelopes, Curve,
@@ -696,7 +698,7 @@ On a depth handle:
 - drag it to set the depth;
 - double-click it to remove the modulation;
 - Alt+drag it to set its aux depth;
-- right-click it to type the depth, bypass it, edit or remove its aux, or remove the modulation.
+- right-click it to type the depth, bypass it, edit, reverse or remove its aux, or remove the modulation.
 
 Hovering a source's handle draws dashed lines to all of its targets on screen. A source with no targets shows a
 "Drag to assign" tooltip, and macros, Note, Velocity and the wheels' handles stay faint until they modulate something.
@@ -705,7 +707,8 @@ Hovering a source's handle draws dashed lines to all of its targets on screen. A
 rest. Click it to open a list of all modulations on that control, with bypass, aux, depth and remove for each row.
 
 **Assigning an aux**: drop a source's handle on another modulation's depth handle, on its aux cell in the Mods view,
-or on a row of a +n badge's list. The depth handle then shows a ring in the aux's color.
+or on a row of a +n badge's list. The depth handle then shows a ring in the aux's color, with a small notch over it
+while the aux is reversed.
 
 **Live display**: while notes play, a white dot on each modulated control shows the control's current value for the most
 recent note. With no notes playing, it shows where the macros and mod wheel take it.
@@ -946,7 +949,9 @@ The **Mods** tab lists every modulation as a row of a table, grouped by source. 
 - the **depth**, a bar with its value (double-click or Ctrl+click to type);
 - the **curve**: drag up or down to bend it, double-click to straighten;
 - the **Amount**, a bar from 0 to 100 %;
-- the **aux**: a chip showing the aux and its depth (drag the depth, double-click for 100 %), or **+ Aux**;
+- the **aux**: a chip showing the aux, or **+ Aux**. After the chip come the aux depth, a slider like Amount's in
+  the aux's color (double-click for 100 %), and a switch with two arrows that reverses the aux; the switch is lit in
+  the aux's color while the aux is reversed;
 - an **×** that removes the modulation.
 
 Clicking the source or target opens a cascading menu to move or retarget the modulation, keeping its settings. The

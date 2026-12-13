@@ -880,12 +880,17 @@ void ModsPanel::widgets(std::vector<Widget> &list) const {
             m.source, m.slot);
         const Rect aux = modsCell(r, kModsAux);
         if (m.aux >= 0) {
-            // The chip: its name opens the menu of auxes, its aux depth drags, its x takes the aux away.
-            add(Kind::ModsAux, {aux.x, aux.y + 3.0f, aux.w - 24.0f - kAuxDepthW, aux.h - 6.0f}, -1, m.source,
-                m.slot);
-            add(Kind::ModsAuxDepth, {aux.right() - 22.0f - kAuxDepthW, aux.y + 3.0f, kAuxDepthW, aux.h - 6.0f},
-                slotAuxDepthIndex(m.source, m.slot), m.source, m.slot);
-            add(Kind::ModsAuxClear, {aux.right() - 22.0f, aux.y + 3.0f, 20.0f, aux.h - 6.0f}, -1, m.source, m.slot);
+            // The chip: its name opens the menu of auxes, its x takes the aux away. After it the aux depth, a slider
+            // as Amount's with its number, then the switch that reverses the aux, as the source's polarity switch
+            // comes after its name.
+            const float number = aux.right() - kAuxReverseW - 2.0f - kAuxSliderNumberW; // the number's left end
+            const float slider = number - 4.0f - kAuxSliderW, right = slider - 8.0f;  // the chip's right end
+            add(Kind::ModsAux, {aux.x, aux.y + 3.0f, right - aux.x - 22.0f, aux.h - 6.0f}, -1, m.source, m.slot);
+            add(Kind::ModsAuxClear, {right - 22.0f, aux.y + 3.0f, 20.0f, aux.h - 6.0f}, -1, m.source, m.slot);
+            add(Kind::ModsAuxSlider, {slider, aux.y, kAuxSliderW, aux.h}, slotAuxDepthIndex(m.source, m.slot),
+                m.source, m.slot);
+            add(Kind::ModsAuxReverse, {aux.right() - kAuxReverseW, aux.y + 3.0f, kAuxReverseW, aux.h - 6.0f}, -1,
+                m.source, m.slot);
         } else {
             add(Kind::ModsAux, {aux.x, aux.y + 3.0f, 64.0f, aux.h - 6.0f}, -1, m.source, m.slot);
         }
@@ -1011,6 +1016,25 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         }
         break;
     }
+    case Kind::ModsAuxSlider: {
+        // As Amount's, in its aux's color: all of the aux depth at the right end, none at the left; its number after
+        // it, lit under the mouse and while dragged.
+        const int aux = slotAux([this](int index) { return value(index); }, w.a, w.b);
+        if (aux < 0)
+            return true;
+        const double depth = std::clamp(value(w.param), 0.0, 1.0);
+        const float cy = w.rect.center().y;
+        const bool lit = hovered || active;
+        const Color color = mods_.slotBypassed(w.a, w.b) ? kFaint : kSourceColors[aux];
+        c.fillRect({w.rect.x, cy - 1.5f, w.rect.w, 3.0f}, kTrack, kRadiusMark);
+        c.fillRect({w.rect.x, cy - 1.5f, static_cast<float>(depth) * w.rect.w, 3.0f}, color, kRadiusMark);
+        c.fillCircle({w.rect.x + static_cast<float>(depth) * w.rect.w, cy}, lit ? 4.5f : 3.5f, color);
+        char text[16];
+        std::snprintf(text, sizeof(text), "%.0f %%", depth * 100.0);
+        c.text({w.rect.right() + 4.0f, w.rect.y, kAuxSliderNumberW, w.rect.h}, text, kTextLabel, lit ? kText : kDim,
+               Align::Right);
+        return true;
+    }
     case Kind::ModsScale: {
         // All of the depth at the right end, none at the left; its share in numbers after it.
         const double amount = value(w.param);
@@ -1063,14 +1087,13 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             c.text(w.rect, tr(Str::ModsAddAux), kTextLabel, hovered || open ? kText : kDim);
             break;
         }
-        const Rect chip{w.rect.x, w.rect.y, w.rect.w + kAuxDepthW + 22.0f, w.rect.h};
+        const Rect chip{w.rect.x, w.rect.y, w.rect.w + 22.0f, w.rect.h};
         if (look.flat) { // tinted with its source's color, without an outline, more strongly than + Aux is filled
             c.fillRect(chip, kSourceColors[aux].alpha(hovered || open ? 0.32f : 0.22f), radius);
         } else {
             c.fillRect(chip, hovered || open ? kTrack : kRaised, radius);
             c.strokeRect(chip, kSourceColors[aux].alpha(0.5f), 1.0f, radius);
         }
-        paintAuxDepthBar(c, chip, aux, value(slotAuxDepthIndex(w.a, w.b)));
         c.fillCircle({w.rect.x + 11.0f, w.rect.center().y}, 4.0f, kSourceColors[aux]);
         c.text({w.rect.x + 20.0f, w.rect.y, w.rect.w - 22.0f, w.rect.h}, mods_.sourceName(aux), kTextLabel, kText,
                Align::Left, true);
@@ -1116,6 +1139,11 @@ std::string ModsPanel::tooltip(const Widget &w) const {
         return tr(Str::TipModsAux);
     case Kind::ModsScale:
         return tr(Str::TipModsScale);
+    case Kind::ModsAuxSlider: {
+        char amount[32];
+        formatParam(w.param, value(w.param), amount, sizeof(amount));
+        return trf(Str::TipModsAuxDepth, {amount});
+    }
     case Kind::ModsCurve: {
         char amount[32];
         formatParam(w.param, value(w.param), amount, sizeof(amount));

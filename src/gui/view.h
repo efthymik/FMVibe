@@ -625,7 +625,8 @@ private:
     void paintModListRow(Canvas &c, const Widget &w);
     // An aux's ring round a depth handle, as much of it as `depth` (0..1) (the bar along an aux's chip's foot is
     // paintAuxDepthBar(), theme.h).
-    void paintAuxRing(Canvas &c, Point center, float radius, int aux, double depth) const;
+    void paintAuxRing(Canvas &c, Point center, float radius, int aux, double depth, bool reversed) const;
+    Widget auxDepthField(const Widget &w) const;
     // Lines from a hovered source handle to whatever it modulates that is on screen; with a `slot`, from the handle
     // (when it is on screen) to that modulation's alone, as when its depth handle is hovered.
     void paintSourceLinks(Canvas &c, const std::vector<Widget> &list, int source, int slot = -1);

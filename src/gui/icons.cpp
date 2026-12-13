@@ -526,6 +526,15 @@ void polarityIcon(Canvas &c, Point m, bool bipolar, Color color, float scale) {
     c.polyline(points.data(), points.size(), color, 1.3f);
 }
 
+void auxReverseIcon(Canvas &c, Point m, Color color) {
+    for (const float side : {-1.0f, 1.0f}) { // up on the left, down on the right
+        const float x = m.x + 2.75f * side, tip = m.y + 4.5f * side; // the right one's tip at its foot
+        c.line({x, m.y - 4.5f * side}, {x, tip}, color, 1.3f);
+        const Point head[] = {{x - 2.5f, tip - 2.5f * side}, {x, tip}, {x + 2.5f, tip - 2.5f * side}};
+        c.polyline(head, std::size(head), color, 1.3f);
+    }
+}
+
 void warpIcon(Canvas &c, Rect r, OpWarp warp, Color color) {
     std::vector<double> key = curveKey(Curve::WarpIcon, r);
     key.push_back(static_cast<double>(warp));

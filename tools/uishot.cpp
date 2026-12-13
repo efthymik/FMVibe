@@ -3093,7 +3093,7 @@ void testFlatThemes(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, {382.0f, 116.0f}); // the MODS tab
     const Rect row = detail::modsRow(0.0f), cell = detail::modsCell(row, detail::kModsAux);
     const float y = row.center().y + 6.0f; // under the name's letters
-    // How much of the chip's first 120 px is the row's own fill, its most common color along it.
+    // How much of the chip's first 80 px is the row's own fill, its most common color along it.
     auto plain = [&](const char *theme, const char *file) {
         model.themeName = theme;
         view.mouseMove({600.0f, 600.0f}, {});
@@ -3105,7 +3105,7 @@ void testFlatThemes(const std::filesystem::path &dir, Renderer &renderer) {
         const uint32_t fill =
             std::max_element(seen.begin(), seen.end(), [](auto &a, auto &b) { return a.second < b.second; })->first;
         int matching = 0, all = 0;
-        for (float x = cell.x + 4.0f; x < cell.x + 124.0f; x += 1.0f, ++all)
+        for (float x = cell.x + 4.0f; x < cell.x + 84.0f; x += 1.0f, ++all)
             matching += renderer.pixel({x, y}) == fill;
         return static_cast<float>(matching) / static_cast<float>(all);
     };
@@ -12616,7 +12616,7 @@ void testMods(const std::filesystem::path &dir, Renderer &renderer) {
     // Its Amount bar, 56 px wide from x 764, takes the click's place; the aux's x takes Macro 2 away; the switch after
     // LFO 1's name, from x 186, makes the LFO unipolar, and again bipolar.
     click(view, {764.0f + 0.75f * 56.0f, y});
-    click(view, {1102.0f, y});
+    click(view, {996.0f, y});
     click(view, {198.0f, y});
     const bool unipolar = model.value(paramIndex(0, SourceParam::Unipolar)) == 1.0;
     click(view, {198.0f, y});
@@ -12660,38 +12660,83 @@ void testMods(const std::filesystem::path &dir, Renderer &renderer) {
     const bool auxShot = renderer.save(view, dir / "35e-mods-aux-menu.png");
     click(view, {1080.0f, 239.0f + 4.0f + 11.0f});
     check(auxShot && slotAuxSource(model.value(slotAuxIndex(0, 0))) == 1, "+ Aux's menu picks an aux from its category");
-    // The chip's aux depth, the number before its x (34 px from x 1056): dragged 30 px down it goes from 100 % to 70 %,
-    // one undo step, the bar along the chip's foot (from x 927 to 1099) filled that far in Env 1's color (read off the
-    // rendered pixels); a double-click puts it back to 100 %. The x then taking the aux away puts it back to 100 % too,
-    // and undo brings both back.
+    // The aux depth, a slider after the chip (40 px from x 1016) as Amount's: a press takes the mouse's place, so one
+    // at its right end dragged up and down leaves it at 100 %, and a click 70 % along it sets 70 %, one undo step, the
+    // track filled that far in Env 1's color (read off the rendered pixels); a double-click puts it back to 100 %. The
+    // chip's x (at x 996) then taking the aux away puts it back to 100 % too, and undo brings both back.
     {
-        const Point number{1073.0f, y};
+        const float slider = 1016.0f;
+        const Point full{slider + 40.0f, y}, part{slider + 0.7f * 40.0f, y};
         const int index = slotAuxDepthIndex(0, 0);
-        drag(view, number, {number.x - 30.0f, y});
-        const double across = model.value(index);
-        drag(view, number, {number.x, y + 30.0f});
-        const double dragged = model.value(index);
+        drag(view, full, {full.x, y + 30.0f});
+        const double upDown = model.value(index);
+        click(view, part);
+        const double clicked = model.value(index);
         view.mouseMove({600.0f, 468.0f}, {});
         const bool depthShot = renderer.save(view, dir / "35e3-mods-aux-depth.png");
-        auto level = [&](float px) {
-            const uint32_t c = renderer.pixel({px, y + 9.0f});
-            return static_cast<int>((c >> 16) & 0xff) + static_cast<int>((c >> 8) & 0xff) + static_cast<int>(c & 0xff);
+        auto pink = [&](float px) { // Env 1's: more red than blue
+            const uint32_t c = renderer.pixel({px, y});
+            return static_cast<int>((c >> 16) & 0xff) - static_cast<int>(c & 0xff);
         };
-        const bool filled = level(1000.0f) > level(1080.0f) + 60;
+        const bool filled = pink(slider + 12.0f) > pink(slider + 37.0f) + 40;
         view.undo();
         const double undone = model.value(index);
         view.redo();
-        doubleClick(view, number);
+        doubleClick(view, part);
         const double reset = model.value(index);
-        drag(view, number, {number.x, y + 30.0f});
-        click(view, {1102.0f, y});
+        click(view, part);
+        click(view, {996.0f, y});
         const double cleared = model.value(index);
         view.undo();
-        check(across == 1.0 && std::abs(dragged - 0.7) < 0.01 && undone == 1.0 && reset == 1.0 && depthShot &&
+        std::printf("      the aux depth slider's fill: %d, %d past it (red less blue)\n", pink(slider + 12.0f),
+                    pink(slider + 37.0f));
+        check(upDown == 1.0 && std::abs(clicked - 0.7) < 0.01 && undone == 1.0 && reset == 1.0 && depthShot &&
                   filled && cleared == 1.0 && std::abs(model.value(index) - 0.7) < 0.01 &&
                   slotAuxSource(model.value(slotAuxIndex(0, 0))) == 1,
-              "an aux chip's depth drags up and down (not across), undoably, its bar filling as far, a double-click "
-              "putting it back to 100 %, and taking the aux away putting it back too");
+              "a MODS row's aux depth is a slider after its chip, as Amount's: a click setting it, undoably, its "
+              "track filling as far, a double-click putting it back to 100 %, and taking the aux away putting it back "
+              "too");
+    }
+    // The switch after the chip (20 px from x 1094) reverses the aux, undoably, lit in Env 1's color while it is (read
+    // off the rendered pixels: its face and outline, which its grey arrows alone aren't); the chip's menu's Reverse aux, checked then, turns it back. Taking
+    // the aux away turns it back too, and undo brings both back. It stays reversed for the moves below.
+    {
+        const Point toggle{1104.0f, y};
+        const int index = slotAuxReverseIndex(0, 0);
+        auto face = [&] {
+            view.mouseMove({600.0f, 468.0f}, {});
+            renderer.save(view, dir / "35e4-mods-aux-reverse.png");
+            int most = -255; // Env 1's pink: more red than blue
+            for (float px = toggle.x - 10.0f; px <= toggle.x + 9.0f; px += 1.0f)
+                for (float py = y - 10.0f; py <= y + 10.0f; py += 1.0f) {
+                    const uint32_t c = renderer.pixel({px, py});
+                    most = std::max(most, static_cast<int>((c >> 16) & 0xff) - static_cast<int>(c & 0xff));
+                }
+            return most;
+        };
+        const int plainFace = face();
+        click(view, toggle);
+        const double reversed = model.value(index);
+        const int litFace = face();
+        view.undo();
+        const double undone = model.value(index);
+        view.redo();
+        MenuItem entry;
+        for (const MenuItem &item : view.contextMenu({980.0f, y}))
+            if (item.label == tr(Str::MenuReverseAux))
+                entry = item;
+        if (entry.command != 0)
+            view.menuCommand(entry.command);
+        const double fromMenu = model.value(index);
+        view.undo();
+        click(view, {996.0f, y}); // the chip's x
+        const double cleared = model.value(index);
+        view.undo();
+        std::printf("      the aux reverse switch's face: %d off, %d on (red less blue)\n", plainFace, litFace);
+        check(reversed == 1.0 && litFace > plainFace + 40 && undone == 0.0 && entry.checked && fromMenu == 0.0 &&
+                  cleared == 0.0 && model.value(index) == 1.0 && slotAuxSource(model.value(slotAuxIndex(0, 0))) == 1,
+              "the switch after an aux's chip reverses the aux, undoably, lit while it is, its menu's Reverse aux "
+              "turning it back, and taking the aux away turning it back too");
     }
     // The target opens every target by category, under its search (30 px, the level 240 px wide from x 234):
     // Operators, then B, then (under PITCH, after Ratio and Pitch) Detune, three levels deep.
@@ -12721,10 +12766,13 @@ void testMods(const std::filesystem::path &dir, Renderer &renderer) {
                        std::abs(model.value(slotAmountIndex(kMaxSources, 1)) - 0.4) < 1e-9 &&
                        std::abs(model.value(slotScaleIndex(kMaxSources, 1)) - 0.75) < 1e-6 &&
                        std::abs(model.value(slotAuxDepthIndex(kMaxSources, 1)) - 0.7) < 0.01 &&
+                       model.value(slotAuxReverseIndex(kMaxSources, 1)) == 1.0 &&
                        slotAuxSource(model.value(slotAuxIndex(kMaxSources, 1))) == 1;
     view.undo();
+    click(view, {1104.0f, y}); // the aux the right way round again
     check(sourceShot && moved && slotIs(0, 0, paramIndex(0, OpParam::Ratio)) &&
-              slotTarget(model.value(slotTargetIndex(kMaxSources, 1))) < 0,
+              slotTarget(model.value(slotTargetIndex(kMaxSources, 1))) < 0 &&
+              model.value(slotAuxReverseIndex(kMaxSources, 1)) == 0.0 && model.value(slotAuxReverseIndex(0, 0)) == 0.0,
           "a row's source menu moves its modulation to another source with its settings, undoably");
     // Thirteen rows: the wheel over them (not on a bar, which it turns) scrolls them, gliding a row a notch; two
     // notches down, the top row's x is LFO 1's third modulation's.
@@ -12795,6 +12843,35 @@ void testMods(const std::filesystem::path &dir, Renderer &renderer) {
     check(noAuxEntry && auxCommand != 0 && auxGone &&
               slotAuxSource(model.value(slotAuxIndex(0, 0))) == kMaxSources + 1,
           "a depth handle's menu removes its aux, undoably, and offers it only with one");
+    // Its menu's Reverse aux reverses the aux, a notch then over the ring's top in Macro 2's color (read off the
+    // rendered pixels, the ring some 5 px out), undoably.
+    {
+        auto notch = [&] {
+            view.mouseMove({600.0f, 328.0f}, {});
+            renderer.save(view, dir / "35d3-aux-ring-reversed.png");
+            int best = 0;
+            for (float dx = -1.0f; dx <= 1.0f; dx += 1.0f)
+                for (float dy = 7.0f; dy <= 9.0f; dy += 1.0f) {
+                    const uint32_t c = renderer.pixel({kRatioDot.x + dx, kRatioDot.y - dy});
+                    best = std::max(best, static_cast<int>((c >> 16) & 0xff) + static_cast<int>((c >> 8) & 0xff) +
+                                              static_cast<int>(c & 0xff));
+                }
+            return best;
+        };
+        const int plain = notch();
+        int reverseCommand = 0;
+        for (const MenuItem &item : view.contextMenu(kRatioDot))
+            if (item.label == tr(Str::MenuReverseAux) && !item.checked)
+                reverseCommand = item.command;
+        if (reverseCommand != 0)
+            view.menuCommand(reverseCommand);
+        const bool reversed = model.value(slotAuxReverseIndex(0, 0)) == 1.0;
+        const int notched = notch();
+        view.undo();
+        std::printf("      a reversed aux's notch over the ring: %d, %d without\n", notched, plain);
+        check(reverseCommand != 0 && reversed && notched > plain + 60 && model.value(slotAuxReverseIndex(0, 0)) == 0.0,
+              "a depth handle's menu reverses its aux, undoably, a notch then over its ring's top");
+    }
     // Alt-dragged, the depth handle sets the aux depth instead, from the 70 % the MODS row left it at: 20 px down
     // takes it to 50 %, the depth left alone, in one undo step, its ring then half lit (read off the rendered pixels:
     // the ring's right brighter than its left). Its menu's Edit aux depth types one: 25 % here.
@@ -14305,23 +14382,28 @@ void testModPill(const std::filesystem::path &dir, Renderer &renderer) {
           "a handle held over a pill opens its list, a row takes it as an aux, and elsewhere the list closes");
     check(escapeLeft, "Escape during a drag with a list open is left to the host, as the window is told");
 
-    // With LFO 4's aux, the list opens 126 px wider, an aux column after the names: LFO 4's row shows Macro 2's chip
-    // (its dot read off the rendered pixels, where LFO 3's row has none), and the chip's x takes the aux away, the
-    // list narrowing again.
+    // With LFO 4's aux, the list opens 148 px wider, an aux column after the names: LFO 4's row shows Macro 2's chip
+    // (its dot read off the rendered pixels, where LFO 3's row has none), the switch after it reverses the aux,
+    // undoably, and the chip's x takes the aux away, the list narrowing again.
     click(view, pill);
     view.mouseMove({600.0f, 328.0f}, {});
-    const float wideX = std::clamp(pill.x - 199.5f, 4.0f, 1200.0f - 4.0f - 399.0f) + 6.0f; // held inside the window
+    const float wideX = std::clamp(pill.x - 210.5f, 4.0f, 1200.0f - 4.0f - 421.0f) + 6.0f; // held inside the window
     auto wideRow = [&](int k, float x) { return Point{wideX + x, rowsY + k * 24.0f + 10.0f}; };
     const bool chipShot = renderer.save(view, dir / "40g2-pill-aux-chip.png");
     const bool chip = renderer.pixel(wideRow(3, 126.0f)) != renderer.pixel(wideRow(2, 126.0f));
+    click(view, wideRow(3, 250.0f)); // the switch after the chip
+    const bool listReversed = model.value(slotAuxReverseIndex(3, 0)) == 1.0;
+    view.undo();
+    const bool listUndone = model.value(slotAuxReverseIndex(3, 0)) == 0.0;
     click(view, wideRow(3, 231.0f)); // the chip's x
     const bool auxCleared = slotAuxSource(model.value(slotAuxIndex(3, 0))) < 0;
     view.mouseMove({600.0f, 328.0f}, {});
     renderer.save(view, dir / "40g3-pill-aux-cleared.png");
     const bool narrow = renderer.pixel(wideRow(3, 126.0f)) == renderer.pixel(wideRow(2, 126.0f));
     click(view, {600.0f, 328.0f});
-    check(chipShot && chip && auxCleared && narrow,
-          "a pill's list shows its modulations' auxes in a column of their own, and their x removes them");
+    check(chipShot && chip && listReversed && listUndone && auxCleared && narrow,
+          "a pill's list shows its modulations' auxes in a column of their own, their switch reverses them and their "
+          "x removes them");
 
     // LFO 3's handle hovered: its depth handle is in the pill, where its dashed line ends.
     view.mouseMove(sourceHandle(2), {});
