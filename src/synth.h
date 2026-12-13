@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <bitset>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -350,6 +351,49 @@ public:
     // taken keys too) or a note the pedal holds. Not the sequencer's own notes, nor those the editor plays to be heard,
     // nor notes in their release. Audio thread.
     bool holdsKeys() const;
+    // The DC blocker on the voices' sum going into the effects, a channel each: pulses off 50 %, a Ring route at
+    // unison, feedback and Exp FM all put out DC, which would bias the effects' detectors and drive, build up in
+    // their feedback and take headroom at the output. (The effects that make DC of their own, the shapers and the
+    // amp, block it themselves.) A Butterworth high-pass of two poles at 5 Hz (-0.02 dB at 20 Hz): what it holds
+    // of a note is about (5 Hz / its pitch) squared of its level, so a note cut short (a choke, modulation taking it
+    // away) leaves next to nothing ringing on, where one pole would leave 5 Hz / its pitch; a note with DC leaves its
+    // DC, falling away about 190 dB a second. A block of silence clears it (see renderSpan()), so silence stays
+    // silence: a choke or the last note's end is silence at once. But not while an effect hears it (see
+    // Effects::hearsEffect()), however far below hearing what it holds. Cut off where it stood, its tail stepped, and
+    // an upward compressor, which lifts what is quiet (a three-band dynamics by up to its Range, its band's Gain and
+    // its Output, 72 dB, and Volume 12 more), brought the step up as a click. Left to ring out, its slow swing came up
+    // through a Stack shaper behind such a compressor as thumps, the Stack's eight stages bringing up more of it as
+    // their compressors let go of the note. So its tail drains: it fades out along a Gaussian kDcDrain wide, about as
+    // long as it takes to fall by itself (by e in 45 ms), which keeps its sound as low and ends it before a Stack lets
+    // go, as long as it starts as the note's sound ends (an envelope's decay ending exactly at a sustain of 0, so a
+    // held voice falls silent too); then it is cleared once under kDcFloor, the effects running and the host
+    // processing until then (see effectsRinging()).
+    static constexpr double kDcDrain = 0.025; // s: 240 dB down in 131 ms (much wider, a Stack brings its end up)
+    static constexpr double kDcFloor = 1e-30; // -600 dB: under what any chain of effects brings up
+    struct DcBlocker {
+        double z1 = 0.0, z2 = 0.0;
+        double drain = 0.0; // what its state is taken down by in the next sample of a drain, 0 before its first
+        float run(float x, const std::array<double, 5> &k) { // b0, b1, b2, a1, a2
+            const double y = k[0] * x + z1;
+            z1 = k[1] * x - k[3] * y + z2;
+            z2 = k[2] * x - k[4] * y;
+            return static_cast<float>(y);
+        }
+        // A sample of silence, draining: its tail, its state taken down along the Gaussian, by `drains[0]` in the
+        // first sample and by `drains[1]` times as much in each one after.
+        float drainRun(const std::array<double, 5> &k, const std::array<double, 2> &drains) {
+            const float y = run(0.0f, k);
+            drain = drain > 0.0 ? drain * drains[1] : drains[0];
+            z1 *= drain;
+            z2 *= drain;
+            return y;
+        }
+        // Whether what it holds, and so what it would put out of silence, is down at kDcFloor; or isn't a number or is
+        // infinite, which no drain takes away, so that a block of silence clears it.
+        bool rungOut() const {
+            return !std::isfinite(z1) || !std::isfinite(z2) || (std::abs(z1) < kDcFloor && std::abs(z2) < kDcFloor);
+        }
+    };
     // Effects still sounding after the voices ended (delay echoes), or the DC blocker's tail still going into them.
     bool effectsRinging() const {
         return effects_->ringing() ||
@@ -1234,46 +1278,6 @@ private:
     int fxTailBlock(const ParamValues &params, uint32_t frames);
     double volumeGain_ = -1.0; // Volume's gain after the effects, gliding toward the knob (-1: not yet set)
     double volumeGlide_ = 0.0;
-    // The DC blocker on the voices' sum going into the effects, a channel each: pulses off 50 %, a Ring route at
-    // unison, feedback and Exp FM all put out DC, which would bias the effects' detectors and drive, build up in
-    // their feedback and take headroom at the output. (The effects that make DC of their own, the shapers and the
-    // amp, block it themselves.) A Butterworth high-pass of two poles at 5 Hz (-0.02 dB at 20 Hz): what it holds
-    // of a note is about (5 Hz / its pitch) squared of its level, so a note cut short (a choke, modulation taking it
-    // away) leaves next to nothing ringing on, where one pole would leave 5 Hz / its pitch; a note with DC leaves its
-    // DC, falling away about 190 dB a second. A block of silence clears it (see renderSpan()), so silence stays
-    // silence: a choke or the last note's end is silence at once. But not while an effect hears it (see
-    // Effects::hearsEffect()), however far below hearing what it holds. Cut off where it stood, its tail stepped, and
-    // an upward compressor, which lifts what is quiet (a three-band dynamics by up to its Range, its band's Gain and
-    // its Output, 72 dB, and Volume 12 more), brought the step up as a click. Left to ring out, its slow swing came up
-    // through a Stack shaper behind such a compressor as thumps, the Stack's eight stages bringing up more of it as
-    // their compressors let go of the note. So its tail drains: it fades out along a Gaussian kDcDrain wide, about as
-    // long as it takes to fall by itself (by e in 45 ms), which keeps its sound as low and ends it before a Stack lets
-    // go, as long as it starts as the note's sound ends (an envelope's decay ending exactly at a sustain of 0, so a
-    // held voice falls silent too); then it is cleared once under kDcFloor, the effects running and the host
-    // processing until then (see effectsRinging()).
-    static constexpr double kDcDrain = 0.025; // s: 240 dB down in 131 ms (much wider, a Stack brings its end up)
-    static constexpr double kDcFloor = 1e-30; // -600 dB: under what any chain of effects brings up
-    struct DcBlocker {
-        double z1 = 0.0, z2 = 0.0;
-        double drain = 0.0; // what its state is taken down by in the next sample of a drain, 0 before its first
-        float run(float x, const std::array<double, 5> &k) { // b0, b1, b2, a1, a2
-            const double y = k[0] * x + z1;
-            z1 = k[1] * x - k[3] * y + z2;
-            z2 = k[2] * x - k[4] * y;
-            return static_cast<float>(y);
-        }
-        // A sample of silence, draining: its tail, its state taken down along the Gaussian, by `drains[0]` in the
-        // first sample and by `drains[1]` times as much in each one after.
-        float drainRun(const std::array<double, 5> &k, const std::array<double, 2> &drains) {
-            const float y = run(0.0f, k);
-            drain = drain > 0.0 ? drain * drains[1] : drains[0];
-            z1 *= drain;
-            z2 *= drain;
-            return y;
-        }
-        // Whether what it holds, and so what it would put out of silence, is down at kDcFloor.
-        bool rungOut() const { return std::abs(z1) < kDcFloor && std::abs(z2) < kDcFloor; }
-    };
     std::array<DcBlocker, 2> dcBlockers_{};
     std::array<double, 5> dcCoefs_{};
     std::array<double, 2> dcDrains_{}; // the drain's first step and how each next one grows (see DcBlocker)

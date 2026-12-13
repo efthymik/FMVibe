@@ -7878,6 +7878,18 @@ void dcChecks() {
         check(ended > 0.0 && rested >= ended && silent && !e.synth().effectsRinging(),
               "the DC blocker's tail keeps the effects going until it is under its floor, then silence");
     }
+    { // A state that isn't a number or is infinite, which no drain takes away, counts as rung out, so that a block of
+      // silence clears it rather than the effects hearing it for good.
+        bool cleared = true;
+        for (const float bad : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+            Synth::DcBlocker dc;
+            dc.z1 = bad;
+            cleared = cleared && dc.rungOut();
+        }
+        Synth::DcBlocker held;
+        held.z1 = 1e-20;
+        check(cleared && !held.rungOut(), "a DC blocker holding what isn't a number counts as rung out, to be cleared");
+    }
 }
 
 // The effects that run oversampled (the shaper and filter effects at twice the rate, an amp at its oversampling) are a

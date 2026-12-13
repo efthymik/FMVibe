@@ -422,7 +422,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     note has rung out, the effects resting; and a squeezed square's decay through a three-band dynamics lifting the
     quiet by all it can stepping nowhere once it is over (the blocker's tail draining rather than cut off where it
     stood), and through it into a Stack shaper of eight stages not coming back up once under -120 dB (where the tail
-    rung out came up as thumps), the effects resting after;
+    rung out came up as thumps), the effects resting after; and a blocker holding what isn't a number counting as
+    rung out, for a block of silence to clear;
   - an operator's output as a source: one at 5 Hz swinging its target both ways, one at 12 kHz moving it every
     sample rather than averaging away, unipolar taking its target one way, silent or switched off moving nothing, and
     silent as an aux scaling its modulation to nothing;
