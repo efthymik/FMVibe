@@ -355,6 +355,8 @@ public:
         return effects_->ringing() ||
                (effects_->hearsEffect() && (!dcBlockers_[0].rungOut() || !dcBlockers_[1].rungOut()));
     }
+    // Where a Follower has as good as fallen to nothing: -80 dB (see followersFalling(); the editor's traces stop there).
+    static constexpr double kFollowFloor = 1e-4;
     // Whether a Follower on the Master input is still falling after the last sound: asleep, it would stand where it was
     // and the next note would start from there.
     bool followersFalling() const {
@@ -470,7 +472,6 @@ private:
     // A Follower source in a voice (see SourceType::Follower): what it puts out, 0..1, and what the voice's samples at
     // its input came to since the sources last ran, at the voice's own rate; and its Low Cut's high-pass, a channel each.
     // (One on the Master input is the synth's, at the host's rate: see masterFollowers_.)
-    static constexpr double kFollowFloor = 1e-4; // -80 dB: as good as fallen to nothing (see followersFalling())
     struct Follower {
         double out = 0.0;
         double peak = 0.0;  // the loudest sample

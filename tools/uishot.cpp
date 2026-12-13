@@ -13494,6 +13494,41 @@ void testFollowerSource(const std::filesystem::path &dir, Renderer &renderer) {
     const uint32_t tailOnOut = movesInTail(FollowInput::Out), tailOnMaster = movesInTail(FollowInput::Master);
     endNotes();
     const uint32_t overStays = shows("11t-follower-trace-tail-over.png");
+    // After the tail, one on Master still falling by its Release goes on moving, its dot with it, repainting its card
+    // alone as a whole paint would; once it has fallen to nothing it stands still, its dot gone.
+    movesInTail(FollowInput::Master);
+    model.live.fxTail = false; // the tail ending repaints the whole editor (see View::poll())
+    model.live.sources[0] = 0.21f;
+    view.poll();
+    renderer.save(view, dir / "11t-follower-trace-tail-ended.png");
+    model.live.sources[0] = 0.2f;
+    const bool fallPolled = view.poll();
+    const bool fallAlone = view.changedAreas().size() == 1 && sameArea(view.changedAreas()[0], card);
+    bool fallRepainted = true;
+    for (const Rect &area : view.changedAreas())
+        fallRepainted = renderer.repaint(view, area) && fallRepainted;
+    const std::vector<uint32_t> fallPart = renderer.image();
+    renderer.save(view, dir / "11t-follower-trace-falling-first.png");
+    const bool fallWhole = fallPart == renderer.image();
+    for (int i = 0; i < 80; ++i)
+        view.poll();
+    const Rect plot = display.inset(5.0f);
+    const Point dot{plot.right(), plot.bottom() - plot.h * 0.2f - 2.0f}; // above the trace's end, in its dot
+    const uint32_t falling = shows("11t-follower-trace-falling.png");
+    const uint32_t dotFalling = renderer.pixel(dot);
+    model.live.sources[0] = static_cast<float>(Synth::kFollowFloor / 2.0);
+    const bool fallenPolled = view.poll(); // its dot goes
+    const bool fallenAlone = view.changedAreas().size() == 1 && sameArea(view.changedAreas()[0], card);
+    const bool still = !view.poll();
+    const uint32_t fallen = shows("11t-follower-trace-fallen.png");
+    const uint32_t dotFallen = renderer.pixel(dot);
+    std::printf("follower trace: falling after the tail %06x (dot %06x), fallen %06x (dot %06x)\n", falling, dotFalling,
+                fallen, dotFallen);
+    check(fallPolled && fallAlone && fallRepainted && fallWhole && falling == empty && fallenPolled && fallenAlone &&
+              still && fallen == empty && dotFalling != dotFallen,
+          "a Follower's trace on Master goes on moving as it falls after the effects' tail, repainting its card alone, "
+          "and stands still once it has fallen");
+    model.live = Telemetry{};
     model.values[input] = static_cast<double>(FollowInput::Out);
     view.poll();
     std::printf("follower trace: in the tail on OUT %06x, on Master %06x, then %06x\n", tailOnOut, tailOnMaster,

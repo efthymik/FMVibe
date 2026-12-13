@@ -762,7 +762,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
     too, its PEAK | RMS setting its detector, its Gain and Low Cut knobs turning and a double-click putting Low Cut back
     to Off; its trace rising with the newest voice's level (read off the rendered pixels), repainting its card alone as
     a whole paint would, staying as the notes end and starting empty for another Follower in its place and for another
-    patch loaded, and on Master going on through the effects' tail (read off the rendered pixels); its list level with
+    patch loaded, and on Master going on through the effects' tail and after it while it falls, its dot with it,
+    repainting its card alone as a whole paint would, standing still once it has fallen (read off the rendered
+    pixels); its list level with
     the other source cards' and its trace ending where their displays do; named Follower 1, and folded;
   - with an LFO in each of the 32 places, a MODS row's source menu listing them in two columns of 16 inside the
     editor, the last place's at the second's foot taking the row's modulation;

@@ -2352,8 +2352,9 @@ what it started goes on.
   of it **PEAK** | **RMS**; under them its **Attack**, **Release**, **Gain** and **Low Cut** knobs in a row, as an
   envelope card's (a double-click puts Low Cut back to Off); and under those a trace across the card of what the
   newest voice got from it over about the last second, filled from the bottom under a dashed line at full scale, a
-  dot at its newest point while notes play. It moves with each poll while notes play (on Master, while the effects
-  ring out too), repainting its card alone, stands still while none do, and starts empty for another Follower in its
+  dot at its newest point while it moves. It moves with each poll while notes play (on Master, while the effects
+  ring out too, and after them while it falls, until it is under -80 dB), repainting its card alone, stands still
+  while none do, and starts empty for another Follower in its
   place and for another patch (`Controller::patchLoads()`). Its list, level with the other cards' and longer than the
   panel, reaches on over the keyboard strip, its rows a little lower than other lists' so that it ends inside the
   editor with the strip collapsed too.

@@ -1226,7 +1226,8 @@ bool View::poll() {
                 inTarget(slotTarget(value(slotTargetIndex(k / kSlots, k % kSlots))));
     }
     // A Follower's trace takes what the newest voice gets from it at each poll while notes play, moving along, and one
-    // on the Master input goes on through the effects' tail; it stands still while none do. As a patch loads, what the
+    // on the Master input goes on through the effects' tail and on while it falls after it; it stands still while none
+    // do. As a patch loads, what the
     // voices put out last is the patch's before.
     if (!loaded)
         for (int s = 0; s < kMaxSources; ++s)
@@ -4379,9 +4380,13 @@ bool View::followInputOn(FollowInput input) const {
 bool View::followerMoves(const Telemetry &t, int s) const {
     if (mods_.sourceTypeOf(s) != SourceType::Follower)
         return false;
+    if (t.voices > 0)
+        return true;
+    // One on the Master input goes on hearing the effects' tail, and after it falls by its Release until it has fallen to
+    // nothing, the plugin processing on meanwhile (see Synth::followersFalling()); not once the audio has stopped.
     const long input = std::lround(value(paramIndex(s, SourceParam::FollowInput)));
-    return t.voices > 0 || // and not once the audio has stopped in the tail
-           (input == static_cast<long>(FollowInput::Master) && t.fxTail && t.age < 0.5f);
+    return input == static_cast<long>(FollowInput::Master) && t.age < 0.5f &&
+           (t.fxTail || t.sources[s] > Synth::kFollowFloor);
 }
 
 void View::paintFollowerTrace(Canvas &c, Rect d, int s, Color color) {
