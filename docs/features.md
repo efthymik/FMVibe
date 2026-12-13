@@ -371,8 +371,8 @@ What the plugin does and how its editor works, in full. Building and installing 
     The sources run before the sound in each block, so it hears the block before: 32 to 64 samples late (under
     1.5 ms at 44.1 kHz), plus its Attack. A Follower modulating what it follows (its own operator's level, say) is a
     loop with that block in it: it stays within its range, and at short times and a large depth it can wobble at
-    about the block rate. A new note's voice starts it at 0; a note taking over a voice that sounds (mono, legato)
-    carries it on, as does one joining a held note in poly legato, from the held voice's. Once a voice's sound is
+    about the block rate. A new note's voice starts it at 0; a note taking over a voice that sounds (mono, with
+    Legato or without) carries it on, as does one joining a held note in poly legato, from the held voice's. Once a voice's sound is
     over, it falls by its Release; it doesn't keep a released voice running, as a mod envelope does. Through the
     newest voice it reaches the effects, as the other sources do, and once the last voice has ended its modulation
     of them keeps the value it last gave while they ring out. On **Master**, there is one for every voice, since they

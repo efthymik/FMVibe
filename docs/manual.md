@@ -858,7 +858,8 @@ that voice's sound. On the **Master** input, one Follower follows the plugin's o
 
 The display traces the most recent note's level over about the last second.
 
-Each new note starts its Follower at 0; a legato note carries it on. On **Master**, the Follower does not restart with
+A new voice starts its Follower at 0; a note that takes over a sounding note in **Mono**, or joins a held one in
+**Poly** with **Legato**, carries it on. On **Master**, the Follower does not restart with
 new notes, and it continues while the effects ring out. A Follower can modulate what it listens to, for example the
 level of the operator it follows. It responds about a millisecond late, so with very short times and a large depth such
 a loop can fluctuate slightly.
