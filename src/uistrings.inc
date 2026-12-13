@@ -1239,7 +1239,7 @@ STR(TipSeqTile, "Pattern {1}: click to edit, drag onto another pattern to copy i
 STR(TipRemoveSplit, "Remove split")
 STR(TipRemoveJoin, "Remove join")
 STR(TipFeedbackMode, "{1} feedback. Click to change") // the mode part of a feedback's pill
-STR(TipRouteMode, "{1}. Click to pick how it modulates") // the mode part of a wire label's pill
+STR(TipRouteMode, "{1}. Click to choose modulation type") // the mode part of a wire label's pill
 STR(TipRemoveRoute, "Remove route") // the x at the right of a wire or OUT label's pill
 STR(TipRoutePhase, "Phase: adds to where the wave is read")
 STR(TipRouteLinearFm, "Linear FM: adds to the frequency, through zero")
