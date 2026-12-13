@@ -8951,7 +8951,8 @@ double followerCrossing(Engine &e, double level, bool falling, double most) {
 // shaper, and its Low Cut lets only what is above it through; following itself round a loop stays finite and the
 // note still ends; switched off or modulating nothing, it leaves the sound alone; it moves its target without zipper,
 // reaches the effects through the newest voice, starts each new note at 0 and carries on through a legato one. On
-// Master, it follows what comes out after the effects and Volume, for every voice alike, on through the effects' tail.
+// Master, it follows what comes out after the effects and Volume, for every voice alike, on through the effects' tail;
+// taken off it under a note, each voice's goes on from its level.
 void followerChecks(const int (&factors)[4]) {
     std::printf("Follower source:\n");
     {
@@ -9351,6 +9352,32 @@ void followerChecks(const int (&factors)[4]) {
               "a Follower on Master goes on following as the effects ring out, and moves what it modulates with it");
         check(fell && awake && cleared,
               "a Follower on Master falls to nothing once all is silent, and as a patch loads");
+    }
+    {
+        // Taken off Master onto OUT under a held note: the voice's own goes on from where the shared one stood (far
+        // under the voice, with Volume down), not from where it stood before it went onto Master, and then rises to
+        // its input by its Attack.
+        Engine e(2);
+        e.p[paramIndex(0, OpParam::Attack)] = normFromEnvTime(0.0);
+        e.p[paramIndex(0, OpParam::Sustain)] = 1.0;
+        e.p[paramIndex(GlobalParam::Volume)] = -30.0;
+        followerOn(e.p, FollowInput::Out, 0.0, 0.0);
+        e.noteOn(kHigh);
+        e.render(9600, 32);
+        const double before = followed(e);
+        e.p[paramIndex(0, SourceParam::FollowInput)] = static_cast<double>(FollowInput::Master);
+        e.render(9600, 32);
+        const double onMaster = followed(e);
+        followerOn(e.p, FollowInput::Out, 0.3, 0.3);
+        e.render(32, 32);
+        const double back = followed(e);
+        e.render(48000, 32);
+        const double risen = followed(e);
+        std::printf("      on OUT %.3f, on Master %.4f, back on OUT %.4f, then %.3f\n", before, onMaster, back, risen);
+        check(before > 0.5 && onMaster < 0.1 * before && std::abs(back - onMaster) < 0.02 * before &&
+                  risen > 0.9 * before,
+              "a Follower taken off Master under a held note goes on from the shared one's level, not its voice's "
+              "from before");
     }
     {
         // Round a loop through the effects and the output: on Volume and a delay's Feedback, either way, at full Gain.

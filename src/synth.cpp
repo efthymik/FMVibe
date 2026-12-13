@@ -3219,9 +3219,16 @@ void Synth::findMasterFollowers(const ParamValues &params) {
                 static_cast<int>(FollowInput::Master))
             masterFollowing_ |= 1u << s;
     if (const uint32_t gone = were & ~masterFollowing_; gone != 0) // switched off or on another input
-        for (int s = 0; s < kMaxSources; ++s)
-            if (gone >> s & 1u)
-                masterFollowers_[s] = {}; // it starts from 0 again
+        for (int s = 0; s < kMaxSources; ++s) {
+            if (!(gone >> s & 1u))
+                continue;
+            // Each voice's own goes on from where the shared one stood, rather than from where the voice's stood
+            // before it went onto Master, then moves to its input by its Attack and Release: what it modulates
+            // doesn't jump. What the voice's heard back then goes.
+            for (Voice *v : active_)
+                v->followers[s] = {.out = masterFollowers_[s].out};
+            masterFollowers_[s] = {}; // it starts from 0 again
+        }
 }
 
 FMVIBE_NOINLINE void Synth::runMasterFollowers(const ParamValues &params, const Voice *newest) {

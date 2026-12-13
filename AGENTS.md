@@ -390,7 +390,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     there through a reverb's tail; starting each new voice at 0 and carrying on through a legato note and into a note
     joining a held one in poly legato; on Master, following the output's peaks after a delay and Volume a block late,
     the same in a second note from its first block, its Low Cut leaving out what is below it, going on through a
-    reverb's tail with what it modulates, falling to nothing once all is silent and as a patch loads, and round a loop
+    reverb's tail with what it modulates, falling to nothing once all is silent and as a patch loads, taken off it onto
+    OUT under a held note going on from its level rather than the voice's from before, and round a loop
     through a delay's Feedback and Volume staying finite, the note ending; and what it costs at 16 voices (printed);
   - the Random source's steps and glides, and at 0 Hz a value for each note, anywhere, at once and held (a mono
     retrigger taking a new one), a freeform shape's points at one time (a vertical line, its last

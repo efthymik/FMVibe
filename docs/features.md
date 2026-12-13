@@ -381,7 +381,9 @@ What the plugin does and how its editor works, in full. Building and installing 
     they ring out, moving what it modulates of them (a reverb ducked while it is loud comes up as its tail falls). Its
     loop goes through the effects and Volume, a block late too, and stays within its range likewise. The CLAP plugin
     asks the host to go on processing until it has fallen (below -80 dB), so that it doesn't stand still with the
-    next note starting from there, and a patch loaded starts it at 0. A Follower that is switched off measures
+    next note starting from there, and a patch loaded starts it at 0. Taken off Master under a note, each voice's
+    own goes on from where the one for every voice stood, not from where it stood before, and moves to its input by
+    its Attack and Release from there, so what it modulates doesn't jump. A Follower that is switched off measures
     nothing, so it costs nothing. It starts unipolar.
   A new Random source starts bipolar, as an LFO does, and a MIDI source unipolar. The browser demo takes no MIDI, so there a MIDI source stays at 0. A new
   instance has none; each one added starts
