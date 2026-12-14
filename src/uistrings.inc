@@ -344,6 +344,7 @@ STR(ParamEnvLevel4, "Level 4")
 STR(ParamEnvRateScale, "Rate Scaling")
 STR(ParamEnvOut, "Output Level") // a DX7 operator's, which its envelope's levels are on
 STR(ParamEnvAtten, "Amp Mod") // how far the LFO turns a DX7 operator down, in dB
+STR(ParamOvertones, "Overtones") // a Custom wave's partials past the first, as a share of their drawn levels
 STR(ParamFeedbackMode, "{1} Feedback Mode") // an operator's feedback's, hidden
 STR(ParamRouteMode, "{1} Mode") // a route into an operator ("B → A"), how it acts on it
 STR(ParamOpFeedback, "{1} Feedback") // a node (an operator, a filter, a shaper) into itself, in the matrix
@@ -850,6 +851,7 @@ STR(LabelSmooth, "Smooth")
 STR(LabelChaos, "Chaos")
 STR(LabelPhase, "Phase")
 STR(LabelSlew, "Slew")
+STR(LabelOvertones, "Overtones") // a Custom wave's, in its partial editor's title row
 STR(LabelRateRow, "R") // a Rate/Level envelope's row of rates, left of their knobs
 STR(LabelLevelRow, "L") // and its row of levels
 STR(LabelOut, "Out")
@@ -1598,6 +1600,7 @@ STR(CascadeModulation, "Modulation")
 STR(CascadePitch, "PITCH")
 STR(CascadeLevel, "LEVEL")
 STR(CascadePhase, "PHASE")
+STR(CascadeWave, "WAVE")
 STR(CascadeEnvelope, "ENVELOPE")
 STR(CascadeUnison, "UNISON")
 STR(CascadeKeys, "KEYS") // keyboard scaling

@@ -315,7 +315,7 @@ struct Widget {
     int b = -1;
     const char *label = nullptr;
     bool compact = false; // header knob with its label and number beside it
-    bool shrunk = false;  // a compact knob drawn smaller (the bend range, in the keyboard strip's top row)
+    bool shrunk = false;  // a compact knob drawn smaller (a Custom wave's Overtones, in its partial editor's title row)
     bool disabled = false; // dimmed, and takes no input (a fixed operator's Pitch and Detune, their depth handles)
     bool faint = false;    // dimmed, but takes input still (an amp's cabinet controls while the cabinet is off)
     bool bare = false;     // a knob drawn without its label and value under it (a Rate/Level envelope's rates and levels)

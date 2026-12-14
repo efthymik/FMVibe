@@ -304,6 +304,7 @@ void Synth::findAudioTargets() {
         put(paramIndex(i, OpParam::UnisonSpread), AudioKind::UnisonSpread, i);
         put(paramIndex(i, OpParam::UnisonBlend), AudioKind::UnisonBlend, i);
         put(paramIndex(i, OpParam::WarpAmount), AudioKind::WarpAmount, i);
+        put(paramIndex(i, OpParam::Overtones), AudioKind::Overtones, i);
         put(paramIndex(i, OpParam::NoiseSlope), AudioKind::NoiseSlope, i);
         for (int k = 0; k < static_cast<int>(kOpEnvFields.size()); ++k)
             put(paramIndex(i, kOpEnvFields[static_cast<size_t>(k)]), AudioKind::OpEnv, i, k);
@@ -2507,6 +2508,13 @@ FMVIBE_NOINLINE bool Synth::startAudioMods(Voice &v, const double *p, double pit
                 b.warped[a] = true; // the loop that weighs its copies
             spread[a] = spread[a] || live;
             break;
+        case AudioKind::Overtones:
+            live = pitchedOp(a) && b.shapes[a] == OpWave::Custom;
+            if (live) { // the loop that mixes in its fundamental
+                b.warped[a] = true;
+                b.fundamental[a] = customWaves_[a].fundamental();
+            }
+            break;
         case AudioKind::WarpAmount: {
             const Operator &op = v.ops[a];
             live = pitchedOp(a) && op.warp != OpWarp::Off;
@@ -2683,6 +2691,11 @@ FMVIBE_NOINLINE void Synth::audioSample(Voice &v, uint32_t sample) {
             save(op.warpNow, std::clamp(op.warpNow + (value - lane.set), -1.0, 1.0));
             break;
         }
+        case AudioKind::Overtones: {
+            Operator &op = v.ops[a];
+            save(op.overtonesNow, std::clamp(op.overtonesNow + (value - lane.set), 0.0, 1.0));
+            break;
+        }
         case AudioKind::OpEnv:
             if (!(envMask & bit)) {
                 env[a] = opEnvFields(p, a);
@@ -2844,17 +2857,46 @@ namespace {
 struct WarpBends {
     double now = 0.0, next = 0.0;
 };
+
+// An operator's wave as warpedSample() reads it: its table, or with `fundamental` (a Custom wave's first partial), the
+// table's overtones at `overtones` of their level.
+struct WaveRead {
+    const float *table;
+    const float *fundamental;
+    double overtones;
+
+    double at(double phase) const { // any phase, as WaveTables::read()
+        const double x = WaveTables::read(table, phase);
+        if (!fundamental)
+            return x;
+        const double first = WaveTables::read(fundamental, phase);
+        return first + overtones * (x - first);
+    }
+    double cycle(double phase) const { // within 0..1, as WaveTables::readCycle()
+        const double x = WaveTables::readCycle(table, phase);
+        if (!fundamental)
+            return x;
+        const double first = WaveTables::readCycle(fundamental, phase);
+        return first + overtones * (x - first);
+    }
+    // at(a) - at(b); the table's alone taken in floats, as it always was.
+    double difference(double a, double b) const {
+        if (!fundamental)
+            return WaveTables::read(table, a) - WaveTables::read(table, b);
+        return at(a) - at(b);
+    }
+};
 #ifdef _MSC_VER
 __declspec(noinline)
 #else
 __attribute__((noinline))
 #endif
-WarpBends warpBends(const WarpCoefs &coefs, const WarpKinks &kinks, const float *table, double cycle, double stretch,
+WarpBends warpBends(const WarpCoefs &coefs, const WarpKinks &kinks, const WaveRead &wave, double cycle, double stretch,
                     double step) {
     WarpBends out;
     const double by = step * kinks.perCycle; // how far it goes, in stretches
     auto slopeAt = [&](double at, double span) { // the wave's, in its units a cycle
-        return (WaveTables::read(table, at + span) - WaveTables::read(table, at - span)) / (2.0 * span);
+        return wave.difference(at + span, at - span) / (2.0 * span);
     };
     auto smooth = [&](int o, double ahead) {
         const double until = ahead / by; // of a sample, to the bend
@@ -2865,7 +2907,7 @@ WarpBends warpBends(const WarpCoefs &coefs, const WarpKinks &kinks, const float 
             const double span = 0.5 * std::abs(step) * coefs.a;
             const double end = coefs.b, start = 0.0;
             const double jump =
-                (WaveTables::read(table, start) - WaveTables::read(table, end)) * (step > 0.0 ? 1.0 : -1.0);
+                wave.difference(start, end) * (step > 0.0 ? 1.0 : -1.0);
             const double bend = coefs.a * std::abs(step) * (slopeAt(start, span) - slopeAt(end, span));
             out.now += jump * 0.5 * after * after + bend * after * after * after / 6.0;
             out.next += -jump * 0.5 * until * until + bend * until * until * until / 6.0;
@@ -3009,22 +3051,21 @@ __attribute__((noinline))
 #endif
 Synth::OpSample Synth::warpedSample(Operator &op, const float *table, double offset, double factor, int copies,
                                     const UnisonGains *gains, const double *weights, bool sides,
-                                    const std::array<double, kMaxUnison> &syncIncStep, double warpStep) {
+                                    const std::array<double, kMaxUnison> &syncIncStep, double warpStep,
+                                    const float *fundamental, double overtonesStep) {
     OpSample out;
     const WarpCoefs coefs = warpCoefs(op.warp, op.warpNow);
     const bool warping = coefs.mode != OpWarp::Off;
     const WarpKinks kinks = warpKinks(coefs);
+    const WaveRead wave{table, fundamental, op.overtonesNow};
     auto read = [&](double phase) {
-        return warping ? WaveTables::readCycle(table, warpPhase(coefs, phase - std::floor(phase)))
-                       : static_cast<double>(WaveTables::read(table, phase));
+        return warping ? wave.cycle(warpPhase(coefs, phase - std::floor(phase))) : wave.at(phase);
     };
     bool carrying = false;
     for (int k = 0; k < copies; ++k) {
         const double here = op.phases[k] + offset;
         const double cycle = here - std::floor(here); // where along its cycle it is, 0..1
-        double x =
-            (warping ? WaveTables::readCycle(table, warpPhase(coefs, cycle)) : WaveTables::read(table, here)) +
-            op.syncCarry[k];
+        double x = (warping ? wave.cycle(warpPhase(coefs, cycle)) : wave.at(here)) + op.syncCarry[k];
         op.syncCarry[k] = 0.0;
         const double advance = factor == 1.0 ? op.incNow[k] : std::clamp(op.incNow[k] * factor, -0.5, 0.5);
         op.phases[k] += advance;
@@ -3067,7 +3108,7 @@ Synth::OpSample Synth::warpedSample(Operator &op, const float *table, double off
                                              : (ahead < 0.0 ? ahead : ahead - 1.0) >= by);
             }
             if (passes) {
-                const WarpBends bends = warpBends(coefs, kinks, table, cycle, stretch, advance);
+                const WarpBends bends = warpBends(coefs, kinks, wave, cycle, stretch, advance);
                 x += bends.now;
                 op.syncCarry[k] += bends.next;
                 carrying = true;
@@ -3083,6 +3124,7 @@ Synth::OpSample Synth::warpedSample(Operator &op, const float *table, double off
     }
     op.carrying = carrying;
     op.warpNow += warpStep;
+    op.overtonesNow = std::clamp(op.overtonesNow + overtonesStep, 0.0, 1.0);
     return out;
 }
 
@@ -3747,6 +3789,10 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     Levels target{};
     std::array<EnvRates, kOps> rates;
     std::array<const float *, kOps> wave;
+    // A Custom wave's first partial alone, for an operator whose overtones are thinned (see OpParam::Overtones), and
+    // how far their share moves each sample.
+    std::array<const float *, kOps> fundamental{};
+    std::array<double, kOps> overtonesStep{};
     std::array<OpWave, kOps> opShapes;   // each operator's wave, and the increment its table suits, for when
     std::array<double, kOps> highestInc; // frequency modulation takes it higher (see below)
     std::array<bool, kOps> noise;
@@ -3800,6 +3846,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             op.syncCarry.fill(0.0);
             op.warp = OpWarp::Off;
             op.warpNow = 0.0;
+            op.overtonesNow = 1.0;
             v.levels.out[i] = 0.0;
             v.levels.send[i].fill(0.0);
             v.levels.shaperSend[i].fill(0.0);
@@ -3910,17 +3957,32 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             op.warp = OpWarp::Off;
             op.warpNow = 0.0;
         }
+        // A Custom wave's overtones: their share ramps to this block's over a control block, as the levels do. Every other
+        // wave plays as it is.
+        bool thinned = false;
+        if (shape == OpWave::Custom) {
+            const double to = std::clamp(p[paramIndex(i, OpParam::Overtones)], 0.0, 1.0);
+            if (starting || std::abs(to - op.overtonesNow) < 1e-9) // there, rather than ever closer
+                op.overtonesNow = to;
+            overtonesStep[i] = (to - op.overtonesNow) * ramp;
+            thinned = op.overtonesNow < 1.0 || to < 1.0;
+        } else {
+            op.overtonesNow = 1.0;
+            overtonesStep[i] = 0.0;
+        }
         // Blended copies weigh into the mono sum other operators hear, which only that loop does: the plain loops
         // below, which most operators run, sum them as they are (a multiply a copy there cost every patch 2-3 %).
-        // So does one whose Phase is moving its wave, for as long as that takes.
+        // So does one whose Phase is moving its wave, for as long as that takes, and a Custom wave's with its
+        // overtones thinned, which mixes in its fundamental.
         warped[i] = op.syncOn || op.warp != OpWarp::Off || op.carrying || (modes.blend > 0.0 && copies[i] > 1) ||
-                    (!noise[i] && target.phase[i] != 0.0);
+                    (!noise[i] && target.phase[i] != 0.0) || thinned;
 
         // The table suits the highest copy, so none of them reaches past Nyquist, and the warp's steepest stretch.
         const double highest = (copies[i] > 1 ? inc * std::exp2(detune / 1200.0) : inc) * squeeze;
         if (shape == OpWave::Custom)
             customWaves_[i].build(); // its tables follow its partials once a voice plays it
         wave[i] = shape == OpWave::Custom ? customWaves_[i].table(highest) : waves_.table(shape, highest);
+        fundamental[i] = thinned ? customWaves_[i].fundamental() : nullptr;
         opShapes[i] = shape;
         highestInc[i] = highest;
         if (noise[i]) {
@@ -4021,7 +4083,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     // Operators moving params the voice plays by, every sample (see AudioKind).
     const bool audioOn = opSourceMask_ != 0 && audioLaneCount_ > 0 &&
                          startAudioMods(v, p, pitch, target,
-                                        {rates, wave, opShapes, highestInc, noise, colored, noiseCoefs, noiseMid,
+                                        {rates, wave, fundamental, opShapes, highestInc, noise, colored, noiseCoefs, noiseMid,
                                          noiseSide, copies, monoGain, copyGains, warped, opOn, filterEnabled,
                                          shaperEnabled, stereo});
     // What the routes are checked against: the block's levels, or with the operators, as far as they take each.
@@ -4448,7 +4510,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                 const OpSample out =
                     warpedSample(op, wave[i], offset + level.phase[i], factor, copies[i], copyGains[i],
                                  v.copyWeights[i].data(), route.out || route.sendCount > 0 || route.shaperSendCount > 0,
-                                 syncIncStep[i], warpStep[i]);
+                                 syncIncStep[i], warpStep[i], fundamental[i], overtonesStep[i]);
                 mono = out.mono;
                 l = out.l;
                 r = out.r;

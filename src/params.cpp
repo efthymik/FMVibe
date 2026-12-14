@@ -428,6 +428,9 @@ void buildTable(ParamTable &t) {
         t[paramIndex(op, OpParam::RetiredEnvVel)].flags = CLAP_PARAM_IS_HIDDEN;
         add(paramIndex(op, OpParam::EnvAtten), name + " " + tr(Str::ParamEnvAtten), module, ParamKind::Decibel, 0.0,
             96.0, 0.0);
+        // A Custom wave's overtones at the levels drawn: the wave as it is.
+        add(paramIndex(op, OpParam::Overtones), name + " " + tr(Str::ParamOvertones), module, ParamKind::Percent, 0.0,
+            1.0, 1.0);
         // Keyboard level scaling, off to begin with: no depth either side, so the operator plays every key as set (see
         // keyScaleDb()).
         add(paramIndex(op, OpParam::KeyBreak), name + " " + tr(Str::ParamKeyBreak), module, ParamKind::NotePitch, 0.0,

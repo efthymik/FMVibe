@@ -424,6 +424,8 @@ editor** over the routing panel. It shows one cycle of the resulting wave and tw
 - Drag across the bars to draw them; double-click a bar to silence it.
 - **16 / 32 / 64** sets how many partials the wave uses (32 by default). Partials hidden by a lower count keep their
   settings.
+- **Overtones**, after the counts, scales every partial but the first: at 100 % the wave plays as drawn, at 0 % only
+  its fundamental. It can be automated and modulated.
 - The **die** gives all 64 partials random levels that get quieter toward the higher partials, and random phases.
 - The **reset** button (circular arrow) returns to a sine.
 - The **check mark**, or any view tab, closes the editor.

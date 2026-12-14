@@ -1701,6 +1701,35 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
         check(shot && sloped && changed && high < low && restored,
               "the partial editor's dice randomizes levels on a pink slope and phases, in one undo step");
     }
+    // Overtones, a compact knob after the counts in the title row: dragged down, it takes every partial but the first
+    // down with it, and the wave above the bars thins toward a sine (read off the rendered pixels), in one undo step.
+    {
+        const int overtones = paramIndex(0, OpParam::Overtones);
+        const Point knob{detail::kRouting.x + 280.0f, 152.0f};
+        auto waveShown = [&] {
+            std::vector<uint32_t> pixels;
+            const Rect wave = detail::kPartialWave;
+            for (float y = wave.y + 2.0f; y < wave.bottom() - 2.0f; y += 2.0f)
+                for (float x = wave.x + 4.0f; x < wave.right() - 4.0f; x += 5.0f)
+                    pixels.push_back(renderer.pixel({x, y}));
+            return pixels;
+        };
+        // Polled on a while, so the message from a value typed before has gone from over the title row.
+        for (int poll = 0; poll < 200; ++poll)
+            view.poll();
+        view.mouseMove({barX(5), 470.0f}, {});
+        const bool before = renderer.save(view, dir / "23k-partials-as-drawn.png");
+        const std::vector<uint32_t> asDrawn = waveShown();
+        const bool full = model.value(overtones) == 1.0;
+        drag(view, knob, {knob.x, knob.y + 120.0f});
+        const double thinned = model.value(overtones);
+        view.mouseMove({barX(5), 470.0f}, {});
+        const bool shot = renderer.save(view, dir / "23l-partials-overtones.png");
+        const bool redrawn = waveShown() != asDrawn;
+        view.undo();
+        check(before && full && thinned < 0.9 && shot && redrawn && model.value(overtones) == 1.0,
+              "the partial editor's Overtones knob thins a Custom wave's overtones, in one undo step");
+    }
     click(view, kRoutingEditorDone);
     // While the wave is Custom, a pencil on the summary line, left of the keyboard switch, opens the partial editor
     // again, lit while it is open, and a second click closes it (read off the rendered pixels: the editor's title).

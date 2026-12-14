@@ -128,6 +128,11 @@ Rect ShapeEditor::partialRandom() const {
     return {reset.x - 6.0f - reset.w, reset.y, reset.w, reset.h};
 }
 
+Rect ShapeEditor::partialOvertonesKnob() const { // a compact knob drawn small, centered on the counts' row
+    const Rect count = partialCountButton(static_cast<int>(std::size(kPartialCounts)) - 1);
+    return {count.right() + 12.0f, count.center().y - 16.0f, 92.0f, 32.0f};
+}
+
 // The grid's controls, under the editor's right end: per axis a step down (part 0), the count and a step up.
 Rect ShapeEditor::shapeGridButton(int axis, int part) const {
     constexpr float kParts[] = {18.0f, 28.0f, 18.0f};
@@ -1444,14 +1449,17 @@ void ShapeEditor::paintPartialEditor(Canvas &c, int op) {
         hint = level > 0.0 ? trf(Str::CaptionPartial, {partial, number("%.1f", 20.0 * std::log10(level)), phase})
                            : trf(Str::CaptionPartialSilent, {partial, phase});
     }
-    const float hintX = partialCountButton(static_cast<int>(std::size(kPartialCounts)) - 1).right() + 12.0f;
+    const float hintX = partialOvertonesKnob().right() + 12.0f;
     c.text({hintX, kRouting.y + 10.0f, partialRandom().x - hintX - 12.0f, 22.0f}, hint, kTextLabel, kFaint, Align::Right);
 
-    // The wave they make, one cycle, at its loudest from top to bottom, as the operator plays it.
+    // The wave they make, one cycle, as the operator plays it: its overtones at Overtones' share of their levels, the
+    // wave as drawn at its loudest from top to bottom.
     const Rect wave = kPartialWave;
     c.fillRect(wave.inset(-6.0f), kDisplayColor, kRadiusCard);
     c.line({wave.x, wave.center().y}, {wave.right(), wave.center().y}, kBorder, 1.0f);
+    const double overtones = std::clamp(value(paramIndex(op, OpParam::Overtones)), 0.0, 1.0);
     std::vector<double> key = curveKey(Curve::Partials, wave);
+    key.push_back(overtones);
     for (int k = 0; k < count; ++k)
         key.insert(key.end(), {value(partialLevelIndex(op, k)), value(partialPhaseIndex(op, k))});
     const std::vector<Point> points = curveCache().get(key, [&] {
@@ -1459,11 +1467,17 @@ void ShapeEditor::paintPartialEditor(Canvas &c, int op) {
         double peak = 0.0;
         for (size_t i = 0; i < samples.size(); ++i) {
             const double x = static_cast<double>(i) / (samples.size() - 1);
+            double first = 0.0;
             for (int k = 0; k < count; ++k)
-                if (const double level = value(partialLevelIndex(op, k)); level > 0.0)
-                    samples[i] +=
+                if (const double level = value(partialLevelIndex(op, k)); level > 0.0) {
+                    const double partial =
                         level * std::sin(2.0 * std::numbers::pi * ((k + 1) * x + value(partialPhaseIndex(op, k))));
+                    samples[i] += partial;
+                    if (k == 0)
+                        first = partial;
+                }
             peak = std::max(peak, std::abs(samples[i]));
+            samples[i] = first + overtones * (samples[i] - first);
         }
         std::vector<Point> points;
         for (size_t i = 0; i < samples.size(); ++i) {
@@ -1795,6 +1809,10 @@ void ShapeEditor::widgets(std::vector<Widget> &list) const {
         for (int choice = 0; choice < static_cast<int>(std::size(kPartialCounts)); ++choice)
             add(Kind::Choice, partialCountButton(choice), partialCountIndex(partials), -1, kPartialCounts[choice]);
         merge(counts);
+        add(Kind::Knob, partialOvertonesKnob(), paramIndex(partials, OpParam::Overtones));
+        list.back().label = tr(Str::LabelOvertones);
+        list.back().compact = true;
+        list.back().shrunk = true; // as tall as the row it sits in
         add(Kind::PartialArea, kPartialLevels, -1, partials, 0);
         add(Kind::PartialArea, kPartialPhases, -1, partials, 1);
     }

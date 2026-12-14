@@ -73,7 +73,7 @@ public:
 
     CustomWave()
         : data_(static_cast<size_t>(kTables) * (WaveTables::kSize + 1), 0.0f),
-          sums_(static_cast<size_t>(kTables) * WaveTables::kSize, 0.0) {}
+          fundamental_(WaveTables::kSize + 1, 0.0f), sums_(static_cast<size_t>(kTables) * WaveTables::kSize, 0.0) {}
     // Takes the first `count` partials' `level(k)` and `phase(k)` (a level of 0 leaves a partial out), the rest
     // silent; true if they changed. Cheap, as the synth asks every time its params change: the tables follow only
     // at build(), once an operator plays the wave.
@@ -100,6 +100,9 @@ public:
         const int level = std::max(WaveTables::level(increment), kFull) - kFull;
         return &data_[static_cast<size_t>(level) * (WaveTables::kSize + 1)];
     }
+    // Its first partial alone, as the tables hold it (at their scale), for every increment: what is left of the wave with
+    // its overtones taken away (see OpParam::Overtones). build() first.
+    const float *fundamental() const { return fundamental_.data(); }
 
 private:
     void buildAll();
@@ -107,6 +110,7 @@ private:
     void addPartial(int n, double amount, double phase);
 
     std::vector<float> data_;  // kTables tables, the fullest first, each scaled so the fullest peaks at 1
+    std::vector<float> fundamental_; // the first partial's share of each, kSize + 1 samples
     std::vector<double> sums_; // the same unscaled, each level's partials added up, kept for build() to change
     std::array<double, 2 * kPartials> wanted_{};                    // what update() took: levels and phases
     std::array<double, 2 * kPartials> built_{};                     // what the tables hold

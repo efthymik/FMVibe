@@ -374,12 +374,14 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
                         ? waveName(static_cast<OpWave>(std::lround(value(paramIndex(op, OpParam::Wave)))))
                         : tr(Str::CascadeOff);
         const std::string prefix = trf(Str::ParamOp, {kNodeNames[op]});
-        // In two columns, about as tall: the pitch, level, phase (and the warp's amount) and unison, then the envelope
-        // (the fields its mode plays: the AHDSR's, the drawn envelope's or the Rate/Level envelope's) and the noise.
+        // In two columns, about as tall: the pitch, level, phase (and the warp's amount), a Custom wave's overtones and
+        // unison, then the envelope (the fields its mode plays: the AHDSR's, the drawn envelope's or the Rate/Level
+        // envelope's) and the noise.
         const std::pair<Str, std::vector<OpParam>> sections[] = {
             {Str::CascadePitch, {OpParam::Ratio, OpParam::Transpose, OpParam::Detune, OpParam::FixedFreq}},
             {Str::CascadeLevel, {OpParam::Out, OpParam::Pan}},
             {Str::CascadePhase, {OpParam::Phase, OpParam::WarpAmount}},
+            {Str::CascadeWave, {OpParam::Overtones}},
             {Str::CascadeUnison,
              {OpParam::UnisonDetune, OpParam::UnisonSpread, OpParam::UnisonBlend, OpParam::PhaseRandom}},
             {Str::CascadeEnvelope,

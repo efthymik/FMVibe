@@ -1113,7 +1113,8 @@ bool InspectorPanel::opSynced(int op) const {
 
 // `cycles` of the operator's wave across `r`, as it plays it: read through its warp (unless `plain`), and synced, a
 // cycle of the note each, its own cycles restarting at its Phase (at its ratio over the note; fixed, over a C4). The
-// wave is its icon's shape, or a Custom wave's partials, at full scale between r's top and bottom.
+// wave is its icon's shape, or a Custom wave's partials (its overtones at Overtones' share), at full scale between r's
+// top and bottom.
 std::vector<Point> InspectorPanel::opWavePoints(int op, Rect r, int cycles, bool plain) const {
     const auto wave = static_cast<OpWave>(std::lround(value(paramIndex(op, OpParam::Wave))));
     std::function<double(double)> shape;
@@ -1122,16 +1123,18 @@ std::vector<Point> InspectorPanel::opWavePoints(int op, Rect r, int cycles, bool
         const int count = std::clamp(static_cast<int>(std::lround(value(partialCountIndex(op)))), 1, kPartials);
         for (int k = 0; k < count; ++k)
             partials.emplace_back(value(partialLevelIndex(op, k)), value(partialPhaseIndex(op, k)));
-        auto sum = [partials](double t) {
+        auto sum = [partials](double t, double overtones) { // its overtones at `overtones` of their levels
             double x = 0.0;
             for (size_t k = 0; k < partials.size(); ++k)
-                x += partials[k].first * std::sin(2.0 * kPi * (partials[k].second + (k + 1.0) * t));
+                x += partials[k].first * std::sin(2.0 * kPi * (partials[k].second + (k + 1.0) * t)) *
+                     (k == 0 ? 1.0 : overtones);
             return x;
         };
-        double peak = 1e-9;
+        double peak = 1e-9; // the wave as drawn
         for (int i = 0; i < 256; ++i)
-            peak = std::max(peak, std::abs(sum(i / 256.0)));
-        shape = [sum, peak](double t) { return sum(t) / peak; };
+            peak = std::max(peak, std::abs(sum(i / 256.0, 1.0)));
+        const double overtones = std::clamp(value(paramIndex(op, OpParam::Overtones)), 0.0, 1.0);
+        shape = [sum, peak, overtones](double t) { return sum(t, overtones) / peak; };
     } else {
         // Its icon's points along a cycle 1 wide, -1..1 tall: a value between two of them is on the line between.
         const std::vector<Point> points = wavePoints(wave, {0.0f, -1.0f, 1.0f, 2.0f});

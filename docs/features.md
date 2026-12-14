@@ -15,7 +15,12 @@ What the plugin does and how its editor works, in full. Building and installing 
     a phase (picked after another wave, the partials start as that wave's, all 64 of them; otherwise a plain sine).
     Fewer partials leave the ones past them out of the sound, but keep their levels and phases for when there are
     more again. It is band-limited like the others and normalized to its
-    peak; the synth builds its tables again whenever the partials change. Noise has no pitch or unison: instead a **Slope** moves it from white through pink (−3 dB per
+    peak; the synth builds its tables again whenever the partials change. Its **Overtones** (in the partial editor's
+    title row, after the counts; automatable and a modulation target, audio rate too, under WAVE in the target menu)
+    scales every partial but the first, linearly: 100 % (to begin with) plays the wave as drawn and 0 % its first
+    partial alone, at the level the drawn wave gives it. The voice mixes the drawn wave's table with one of the first
+    partial alone, sample by sample, so it moves smoothly and costs nothing while it stays at 100 %; on the other
+    waves it does nothing. Noise has no pitch or unison: instead a **Slope** moves it from white through pink (−3 dB per
     octave) to brown (−6 dB per octave) at about the same loudness, and **Spread** (the Unison Spread param) widens it
     from mono to fully uncorrelated left and right;
   - **Ratio**, 0.50 to 64.00 times the note, set to the hundredth. It is stored on a log curve, so a host's knob
@@ -1983,7 +1988,8 @@ what it started goes on.
     cycle at the top, faint while the partial is silent). Drag across the bars to draw them, double-click
     a bar to take it to nothing; hovering shows a partial's numbers. **16 / 32 / 64**, after the title, pick how
     many partials the wave has, and so how many bars there are (numbered each, or of 64 the first and every
-    fourth); the ones a lower count hides keep what was drawn. The random button (a die), left of the reset
+    fourth); the ones a lower count hides keep what was drawn. **Overtones**, a compact knob after them, scales every
+    partial but the first (the wave above the bars, and the operator's wave on its page, drawn as it plays). The random button (a die), left of the reset
     button, gives all 64 partials a random level under a pink slope (partial *k* at most 1/√*k*, falling 3 dB an
     octave) and a random phase, in one undo step. The reset button (a circular arrow) goes back to a
     sine, leaving the count, the done button (a check mark), or a tab, closes it, and Custom from the list or the
@@ -3096,7 +3102,7 @@ switched off and on again, say) allocates the voices again and ends the notes pl
 next block. A VST3 host stopping processing ends them too, unless a restart was asked for: then they end only if
 processing starts again without it.
 
-Hosts are given 2,069 of FMVibe's 53,472 parameters: the globals, the operators, the matrix and the routes' modes,
+Hosts are given 2,075 of FMVibe's 53,478 parameters: the globals, the operators, the matrix and the routes' modes,
 the filters, the shapers, the macros' knobs, the note source's, the mod wheel's, velocity's, the pitch bend's and the
 operators' own as sources, and every modulation's depth and Amount (16 slots for each of the 50 sources, used or not). The rest are set in the editor only:
 the effects, the LFOs', envelopes' and other sources' own knobs, what each modulation targets and its aux, curve and

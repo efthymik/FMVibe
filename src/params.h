@@ -169,6 +169,9 @@ enum class OpParam {
     RetiredEnvVel, // was the DX7's velocity sensitivity, which the velocity source's curve took over; kept so the ids
                    // after it stay. Hidden and doing nothing.
     EnvAtten,
+    // A Custom wave's overtones, 0..1 of the levels its partials are drawn at: every partial but the first scaled by
+    // it, so 1 (to begin with) plays the wave as drawn and 0 its fundamental alone. Nothing on the other waves.
+    Overtones,
     Count
 };
 // What an operator's envelope is (OpParam::EnvMode): its AHDSR, a drawn curve (DrawnEnvelope) or a Rate/Level envelope
@@ -2183,7 +2186,9 @@ static_assert(idOfIndex(paramIndex(0, OpParam::RetiredCoarse)) == 100 && idOfInd
                   idOfIndex(paramIndex(kOps - 1, OpParam::EnvRateScale)) == 83108 &&
                   idOfIndex(paramIndex(0, OpParam::EnvOut)) == 83009 &&
                   idOfIndex(paramIndex(0, OpParam::RetiredEnvVel)) == 83010 &&
-                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvAtten)) == 83111 && kOpParamCount - 50 <= 20,
+                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvAtten)) == 83111 &&
+                  idOfIndex(paramIndex(0, OpParam::Overtones)) == 83012 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::Overtones)) == 83112 && kOpParamCount - 50 <= 20,
               "operator param ids moved");
 static_assert(idOfIndex(matrixIndex(0, 0)) == 400 && idOfIndex(matrixIndex(kOps - 1, kOps - 1)) == 455,
               "matrix param ids moved");

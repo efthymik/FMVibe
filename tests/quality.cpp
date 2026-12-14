@@ -3021,6 +3021,15 @@ void noteAndVoiceChecks() {
                  p[paramIndex(a, OpParam::Unison)] = 3.0;
                  p[paramIndex(a, OpParam::UnisonBlend)] = 0.5;
              }},
+            // A Custom wave an octave under A4, its 2nd partial (A4) the one Overtones moves.
+            {"Overtones", paramIndex(a, OpParam::Overtones), 0.5,
+             [&](ParamValues &p) {
+                 p[paramIndex(a, OpParam::Wave)] = static_cast<double>(OpWave::Custom);
+                 for (int k = 0; k < kPartials; ++k)
+                     p[partialLevelIndex(a, k)] = k == 0 ? 0.5 : k == 1 ? 1.0 : 0.0;
+                 p[paramIndex(a, OpParam::Overtones)] = 0.5;
+             },
+             57},
             {"send", sendIndex(a, 0), 0.5,
              [&](ParamValues &p) {
                  throughFilter(p);
@@ -9505,6 +9514,53 @@ int main() {
                     f2 - f1, f3 - f1, s2 - s1, s3 - s1);
         check(std::abs(f3 - f1 + 6.0) < 1.0 && f2 - f1 < -60.0 && std::abs(s2 - s1 + 6.0) < 1.0 && s3 - s1 < -60.0,
               "a Custom wave plays the partials drawn, taken up as it is picked and changed as it plays");
+    }
+    // Overtones: a Custom wave's partials past the first at its share of their levels, the first as it is; set, and
+    // under a warp (Squeeze at 0, the plain wave read through the warp's loop). Nothing on another wave.
+    {
+        struct Levels {
+            double first, second, third;
+        };
+        auto play = [](double overtones, bool warped) {
+            const std::vector<float> out = steadyTone(2, 57, [&](ParamValues &p) { // A3, 220 Hz
+                p[paramIndex(0, OpParam::Wave)] = static_cast<double>(OpWave::Custom);
+                for (int k = 0; k < kPartials; ++k) {
+                    p[partialLevelIndex(0, k)] = k < 3 ? 1.0 / (1 << k) : 0.0;
+                    p[partialPhaseIndex(0, k)] = 0.0;
+                }
+                p[paramIndex(0, OpParam::Overtones)] = overtones;
+                if (warped)
+                    p[paramIndex(0, OpParam::Warp)] = static_cast<double>(OpWarp::Squeeze);
+            });
+            const std::vector<double> power = powerSpectrum(out);
+            auto at = [&](double hz) {
+                const long center = std::lround(hz / (kSampleRate / kFftSize));
+                double most = 1e-30;
+                for (long b = center - 3; b <= center + 3; ++b)
+                    most = std::max(most, power[static_cast<size_t>(b)]);
+                return 10.0 * std::log10(most);
+            };
+            return Levels{at(220.0), at(440.0), at(660.0)};
+        };
+        bool ok = true;
+        for (const bool warped : {false, true}) {
+            const Levels full = play(1.0, warped), half = play(0.5, warped), none = play(0.0, warped);
+            std::printf("      Overtones%s: at 50 %% the 1st %+.2f dB, the 2nd %+.2f, the 3rd %+.2f; at 0 the 1st %+.2f, "
+                        "the 2nd %.0f dB under it\n",
+                        warped ? " (warped)" : "", half.first - full.first, half.second - full.second,
+                        half.third - full.third, none.first - full.first, none.second - none.first);
+            ok = ok && std::abs(half.first - full.first) < 0.05 && std::abs(half.second - full.second + 6.02) < 0.1 &&
+                 std::abs(half.third - full.third + 6.02) < 0.1 && std::abs(none.first - full.first) < 0.05 &&
+                 none.second - none.first < -80.0 && none.third - none.first < -80.0;
+        }
+        check(ok, "Overtones scales a Custom wave's partials past the first, the first left as it is");
+        auto saw = [](double overtones) {
+            return steadyTone(2, 57, [&](ParamValues &p) {
+                p[paramIndex(0, OpParam::Wave)] = static_cast<double>(OpWave::Saw);
+                p[paramIndex(0, OpParam::Overtones)] = overtones;
+            });
+        };
+        check(saw(0.0) == saw(1.0), "Overtones leaves another wave bit for bit as it is");
     }
 
     // --- Aliasing: the energy that isn't a harmonic of the note.
