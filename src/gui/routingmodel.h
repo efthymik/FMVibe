@@ -31,8 +31,9 @@ public:
     void unhideOnNodes();
     // A node's center in the editor, from where the layout puts it in the graph.
     Point nodeCenter(int node) const;
-    // Where a node dragged to `want` goes: there, unless it would cover another node shown (see routingmodel.cpp).
-    Point nodePlace(int node, Point want, bool *found = nullptr) const;
+    // Where a node dragged to `want` goes: there, unless it would cover another node shown (see routingmodel.cpp), but
+    // for the nodes in `ignore` (a bit each: those moving with it).
+    Point nodePlace(int node, Point want, bool *found = nullptr, uint32_t ignore = 0) const;
     void placeSwitchedOn(int node); // moves a node just switched on off the others shown, as part of the edit
 
     // Whether a route shows its wire: it is on, or it was and has only been turned down to 0 %.

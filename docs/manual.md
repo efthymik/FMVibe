@@ -481,6 +481,10 @@ together with its modulation.
 **Shaping the graph**:
 
 - Drag nodes to rearrange them. Hold **Ctrl** while dragging to snap a node to a grid.
+- To move several nodes at once, select them: drag a box across the graph's empty space, Shift+click a node to add or
+  remove it, or press **Ctrl+A** with the mouse over the graph. Selected nodes have a second, dotted ring. Drag any of
+  them to move them all; the group stops at other nodes and at the graph's edge. Click a node alone, or the empty
+  space, to clear the selection.
 - Drag a wire sideways to bend it, so wires don't overlap. Double-click a wire, or choose **Reset Bend**, to restore
   its original curve. Lines to OUT can be bent the same way.
 
@@ -1894,6 +1898,10 @@ the main CPU costs.
 | Drag from a node's edge | Create a route |
 | Drag a node's center | Move the node |
 | Ctrl+drag a node | Snap it to the grid |
+| Drag across empty space | Select the nodes in the box (with Shift, add them) |
+| Shift+click a node | Add it to or remove it from the selection |
+| Ctrl+A | Select every node |
+| Drag a selected node | Move the selected nodes together |
 | Drag an arrowhead or wire start | Move the route |
 | Drag a wire sideways | Bend it |
 | Double-click a wire | Reset its bend |

@@ -43,6 +43,8 @@ enum class WidgetKind {
     Toggle,       // param: flips between 0 and 1
     ViewTab,      // a = RoutingView: picks what the panels under the tabs show
     AlgorithmButton, // ALGORITHM, at the tabs' row's right, with ROUTING and MATRIX: opens the panel of algorithms
+    GraphArea,    // the routing graph's room behind its nodes and wires: a box dragged across it picks the nodes it
+                  // reaches
     AlgorithmMenu, // a = 1 on the open panel of algorithms, 0 around it (a click there closes it)
     AlgorithmSet, // b = 6, 4, 3 or 2: the panel's switch between the sets, by how many operators they use
     AlgorithmItem, // a = index in kAlgorithms: a thumbnail of the panel; a click sets the operators to it

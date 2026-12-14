@@ -1006,16 +1006,19 @@ bool ShapeEditor::key(Key key, bool) {
     }
     if (key == Key::SelectAll) {
         // The shape under the mouse, else the big editor's, else a widened card's, unless the SEQ view shows beside
-        // it: Ctrl+A there picks the roll's notes.
+        // it (Ctrl+A there picks the roll's notes) or the mouse is over the routing graph (its nodes).
         int shape = -1;
         const std::optional<Widget> &hover = host_.hovered();
+        const RoutingView view = controller().layout().view;
         if (hover && (hover->kind == Kind::ShapeArea || hover->kind == Kind::ShapePoint ||
                       hover->kind == Kind::ShapeCurve))
             shape = hover->a;
         else if (shapeEditing() >= 0)
             shape = shapeEditing();
-        else if (wideLfo() >= 0 && !(controller().layout().view == RoutingView::Seq && partialEditing() < 0))
-            shape = wideLfo(); // (the SEQ view shows while no full-size editor is over it)
+        else if (wideLfo() >= 0 &&
+                 (partialEditing() >= 0 ||
+                  !(view == RoutingView::Seq || (view == RoutingView::Graph && kRouting.contains(host_.mouse())))))
+            shape = wideLfo(); // (the SEQ view and the graph show while no full-size editor is over them)
         if (shape < 0 || !shapeEditable(shape))
             return false;
         std::vector<int> points;

@@ -572,7 +572,8 @@ Point RoutingPanel::nodePowerAt(int node, Point center) {
 
 bool RoutingPanel::gridShown() const {
     return host_.ctrlHeld() && graphShown() &&
-           (drag_.kind == DragKind::Node || (!host_.dragging() && kRouting.contains(host_.mouse())));
+           (drag_.kind == DragKind::Node || drag_.kind == DragKind::Group ||
+            (!host_.dragging() && kRouting.contains(host_.mouse())));
 }
 
 Point RoutingPanel::gridPointFor(int node, Point want) const {
@@ -583,6 +584,77 @@ Point RoutingPanel::gridPointFor(int node, Point want) const {
         return found && std::hypot(at.x - p.x, at.y - p.y) < 0.5f;
     };
     return nearestGridPoint(kGraph, kRoutingGridCols, kRoutingGridRows, want, fits, routing_.nodePlace(node, want));
+}
+
+// --- Nodes picked together (a box across the graph, Shift+click, Ctrl+A), moved as one.
+
+uint32_t RoutingPanel::picked() const {
+    uint32_t shown = 0;
+    for (const int node : routing_.shownNodes())
+        shown |= 1u << node;
+    return picked_ & shown;
+}
+
+uint32_t RoutingPanel::nodesIn(Rect box) const {
+    uint32_t in = 0;
+    for (const int node : routing_.shownNodes()) {
+        const Point c = routing_.nodeCenter(node);
+        // The point of the box nearest its center, within its circle or its rect.
+        const Point closest{std::clamp(c.x, box.x, box.right()), std::clamp(c.y, box.y, box.bottom())};
+        const bool reached = isBoxNode(node)
+                                 ? std::abs(closest.x - c.x) <= kFilterHalfW && std::abs(closest.y - c.y) <= kFilterHalfH
+                                 : std::hypot(closest.x - c.x, closest.y - c.y) <= kNodeRadius;
+        if (reached)
+            in |= 1u << node;
+    }
+    return in;
+}
+
+bool RoutingPanel::groupFits(Point by) const {
+    const uint32_t group = picked();
+    for (int node = 0; node < kNodes; ++node) {
+        if (!(group >> node & 1u))
+            continue;
+        const Point want{drag_.from[node].x + by.x, drag_.from[node].y + by.y};
+        bool found = false;
+        const Point at = routing_.nodePlace(node, want, &found, group);
+        if (!found || std::hypot(at.x - want.x, at.y - want.y) >= 0.01f)
+            return false;
+    }
+    return true;
+}
+
+Point RoutingPanel::groupOffset(Point from, Point to) const {
+    // Along the line from `from` to `to`, as far as they fit (halving the step to the edge of where they do).
+    auto toward = [&](Point a, Point b) {
+        if (groupFits(b))
+            return b;
+        float fit = 0.0f, past = 1.0f;
+        for (int k = 0; k < 12; ++k) {
+            const float mid = 0.5f * (fit + past);
+            (groupFits({a.x + (b.x - a.x) * mid, a.y + (b.y - a.y) * mid}) ? fit : past) = mid;
+        }
+        return Point{a.x + (b.x - a.x) * fit, a.y + (b.y - a.y) * fit};
+    };
+    Point at = toward(from, to);
+    at = toward(at, {to.x, at.y}); // then on across, and up and down, as far as each goes
+    return toward(at, {at.x, to.y});
+}
+
+// A click anywhere but on the graph's nodes and room lets the nodes picked go.
+void RoutingPanel::pressing(const Widget *hit) {
+    if (!hit || (hit->kind != Kind::Node && hit->kind != Kind::Port && hit->kind != Kind::GraphArea))
+        picked_ = 0;
+}
+
+// Ctrl+A over the routing graph picks every node it shows.
+bool RoutingPanel::key(Key key, bool) {
+    if (key != Key::SelectAll || !graphShown() || !kRouting.contains(host_.mouse()))
+        return false;
+    picked_ = 0;
+    for (const int node : routing_.shownNodes())
+        picked_ |= 1u << node;
+    return true;
 }
 
 // Ctrl going down or up, or the mouse going in or out of the routing graph with it held, shows or hides its grid.
@@ -747,8 +819,10 @@ void RoutingPanel::widgets(std::vector<Widget> &list) const {
         }
         return;
     }
-    // The wires between the nodes, under everything else: dragged sideways, they bend. Then the nodes, each with
-    // its edge, then depth labels and arrowheads on top of them (popups() lifts the labels over all of it).
+    // The graph's room, under everything: a box dragged across it picks nodes. Then the wires between the nodes:
+    // dragged sideways, they bend. Then the nodes, each with its edge, then depth labels and arrowheads on top of them
+    // (popups() lifts the labels over all of it).
+    add(Kind::GraphArea, kRouting);
     const int rerouted = rerouting();
     for (int from : on) {
         for (int to : on) {
@@ -933,8 +1007,9 @@ void RoutingPanel::paintRouting(Canvas &c) {
         c.text({kHintX, kRouting.y + 10.0f, kRouting.right() - 16.0f - kHintX, 22.0f}, tr(Str::HintRouting), kTextLabel,
                kFaint, Align::Right);
     if (gridShown()) { // Ctrl held: the grid's points, under everything, the one a node dragged lands on lit
-        const Point target = drag_.kind == DragKind::Node ? routing_.nodeCenter(drag_.widget.a) : Point{};
-        paintGridMarks(c, kGraph, kRoutingGridCols, kRoutingGridRows, drag_.kind == DragKind::Node ? &target : nullptr);
+        const bool moving = drag_.kind == DragKind::Node || drag_.kind == DragKind::Group; // the node held lit
+        const Point target = moving ? routing_.nodeCenter(drag_.widget.a) : Point{};
+        paintGridMarks(c, kGraph, kRoutingGridCols, kRoutingGridRows, moving ? &target : nullptr);
     }
     // The lens's leader: from the node the inspector shows, while it is in the graph, level across to the lens.
     if (const std::optional<Point> leader = lensLeaderStart(routing_, controller().layout().selectedNode, graphShown())) {
@@ -1139,6 +1214,9 @@ void RoutingPanel::paintNode(Canvas &c, const Widget &w, bool hover) {
     const bool hovered = hover || host_.isActive(w);
     const bool selected = controller().layout().selectedNode == w.a;
     const Point center = w.rect.center();
+    // Picked to move with others: a dotted ring further out than the inspector's node's, in its color.
+    const bool inPick = (picked() >> w.a & 1u) != 0;
+    constexpr float kPickRing = kSelectedRing + 4.0f;
 
     if (isBoxNode(w.a)) { // a filter's box with its type, or a shaper's, squarer, with its curve's name
         const bool shaper = isShaperNode(w.a);
@@ -1163,6 +1241,8 @@ void RoutingPanel::paintNode(Canvas &c, const Widget &w, bool hover) {
             c.strokeRect(w.rect, live ? color : color.alpha(0.45f), 1.5f, corner);
         else
             c.strokeRect(w.rect.inset(-kSelectedRing), color.alpha(0.8f), 1.5f, corner + kSelectedRing);
+        if (inPick)
+            c.strokeRect(w.rect.inset(-kPickRing), color, 1.5f, corner + kPickRing, true);
         c.text({w.rect.x, w.rect.y + 2.0f, w.rect.w, 16.0f}, kNodeNames[w.a], kTextValue, selected ? kPanel : color,
                Align::Center, true);
         const int box = w.a - kOps; // the filter, or past them the shaper
@@ -1191,6 +1271,8 @@ void RoutingPanel::paintNode(Canvas &c, const Widget &w, bool hover) {
         c.strokeCircle(center, kNodeRadius, outline, 1.5f);
     else
         c.strokeCircle(center, kNodeRadius + kSelectedRing, color.alpha(0.8f), 1.5f);
+    if (inPick)
+        c.strokeCircleDotted(center, kNodeRadius + kPickRing, color, 1.5f);
     const Color ink = selected ? kPanel : color;
     const Color caption = selected ? kPanel.alpha(0.7f) : kDim.alpha(fade); // its ratio
     // Wave glyph above the letter, ratio below it.
@@ -1247,6 +1329,15 @@ void RoutingPanel::paintFxBackdrop(Canvas &c, Rect area, Point out) {
 }
 
 void RoutingPanel::paintDrag(Canvas &c) {
+    if (drag_.kind == DragKind::Box) { // over the nodes it picks, within the panel
+        const Rect box{std::min(drag_.start.x, drag_.now.x), std::min(drag_.start.y, drag_.now.y),
+                       std::abs(drag_.now.x - drag_.start.x), std::abs(drag_.now.y - drag_.start.y)};
+        c.pushClip(kRouting);
+        c.fillRect(box, kAccent.alpha(0.12f));
+        c.strokeRect(box, kAccent.alpha(0.7f), 1.0f);
+        c.popClip();
+        return;
+    }
     if (drag_.kind == DragKind::RerouteFrom && drag_.moved) {
         const int to = drag_.widget.b;
         // From the mouse to where it goes; away from the nodes it is faint: let go of there, it goes.
@@ -1324,6 +1415,8 @@ void RoutingPanel::paintDrag(Canvas &c) {
 bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     const bool active = host_.isActive(w);
     switch (w.kind) {
+    case Kind::GraphArea: // nothing of its own: the box dragged across it is drawn over the nodes (see paintDrag())
+        break;
     case Kind::Node:
         paintNode(c, w, hovered);
         break;
@@ -1650,11 +1743,35 @@ bool RoutingPanel::press(const Widget &w, Point p, Modifiers mods) {
     case Kind::GridCell:
         host_.dragValue(w, p, mods);
         break;
-    case Kind::Node:
+    case Kind::GraphArea: // a box from here picks the nodes it reaches, with Shift as well as those picked already
+        startDrag(DragKind::Box, w, p, false);
+        drag_.boxBase = mods.shift ? picked() : 0u;
+        picked_ = drag_.boxBase;
+        break;
+    case Kind::Node: {
+        const uint32_t bit = 1u << w.a;
+        if (mods.shift) { // picked along with the others (the inspector's first, with none picked), or no longer
+            uint32_t now = picked();
+            const int shown = layout.selectedNode;
+            if (now == 0 && shown >= 0 && shown < kNodes && shown != w.a && routing_.nodeShown(shown))
+                now = 1u << shown;
+            picked_ = now ^ bit;
+            if (picked_ & bit)
+                layout.selectedNode = w.a;
+            break;
+        }
         layout.selectedNode = w.a;
-        controller().beginStep(); // moving it is an undo step
+        controller().beginStep(); // moving it, or them, is an undo step
+        if ((picked() & bit) && std::popcount(picked()) > 1) { // one of several picked: they move together
+            startDrag(DragKind::Group, w, p, true);
+            for (int node = 0; node < kNodes; ++node)
+                drag_.from[node] = routing_.nodeCenter(node);
+            break;
+        }
+        picked_ = 0; // alone
         startDrag(DragKind::Node, w, p, true);
         break;
+    }
     case Kind::Port:
         startDrag(DragKind::Connect, w, p, false);
         break;
@@ -1783,6 +1900,43 @@ void RoutingPanel::drag(const DragState &d) {
             routing_.setWireBend(w.param, bend);
         break;
     }
+    case DragKind::Box: {
+        const Rect box{std::min(drag_.start.x, d.now.x), std::min(drag_.start.y, d.now.y),
+                       std::abs(d.now.x - drag_.start.x), std::abs(d.now.y - drag_.start.y)};
+        picked_ = drag_.boxBase | nodesIn(box);
+        break;
+    }
+    case DragKind::Group: {
+        // As far as the mouse has gone, as far as they fit; Ctrl held, the node held onto the grid's nearest point
+        // they all fit at.
+        const Point want{d.now.x - drag_.start.x, d.now.y - drag_.start.y};
+        if (d.mods.ctrl) {
+            const Point from = drag_.from[w.a];
+            const Point grid = nearestGridPoint(
+                kGraph, kRoutingGridCols, kRoutingGridRows, {from.x + want.x, from.y + want.y},
+                [&](Point g) { return groupFits({g.x - from.x, g.y - from.y}); },
+                Point{from.x + drag_.offset.x, from.y + drag_.offset.y});
+            drag_.offset = {grid.x - from.x, grid.y - from.y};
+        } else {
+            drag_.offset = groupOffset(drag_.offset, want);
+        }
+        UiLayout &layout = controller().layout();
+        const uint32_t group = picked();
+        for (int node = 0; node < kNodes; ++node) {
+            if (!(group >> node & 1u))
+                continue;
+            const float x = std::clamp((drag_.from[node].x + drag_.offset.x - kGraph.x) / kGraph.w, 0.0f, 1.0f);
+            const float y = std::clamp((drag_.from[node].y + drag_.offset.y - kGraph.y) / kGraph.h, 0.0f, 1.0f);
+            if (isBoxNode(node)) {
+                layout.boxX[node - kOps] = x;
+                layout.boxY[node - kOps] = y;
+            } else {
+                layout.nodeX[node] = x;
+                layout.nodeY[node] = y;
+            }
+        }
+        break;
+    }
     case DragKind::RerouteFrom:
     case DragKind::None:
         break;
@@ -1799,6 +1953,14 @@ void RoutingPanel::drop(const DragState &d) {
     case DragKind::Node:
         if (d.moved)
             controller().layoutChanged();
+        break;
+    case DragKind::Group:
+        if (d.moved)
+            controller().layoutChanged();
+        else // a click on one of them picks it alone
+            picked_ = 0;
+        break;
+    case DragKind::Box: // each move picked them already
         break;
     case DragKind::Connect: {
         if (!d.moved) { // a click on the edge picks the node, like one further inside
@@ -1840,7 +2002,7 @@ void RoutingPanel::drop(const DragState &d) {
 
 // Called off, a node moved stays where it was taken, as an undo step; a route dragged goes nowhere.
 void RoutingPanel::release() {
-    if (!drag_.dropped && drag_.kind == DragKind::Node && drag_.moved)
+    if (!drag_.dropped && (drag_.kind == DragKind::Node || drag_.kind == DragKind::Group) && drag_.moved)
         controller().layoutChanged();
     drag_ = Drag{};
 }

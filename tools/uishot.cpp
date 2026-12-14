@@ -11700,6 +11700,136 @@ void testNodeGrid(const std::filesystem::path &dir, Renderer &renderer) {
           "Ctrl+drag puts a node on the grid's nearest free point, and the grid's points show while Ctrl is held");
 }
 
+// Nodes picked to move together: a box dragged from the graph's empty room picks the nodes it reaches, ringed with a
+// dotted ring (read off the rendered pixels), and one of them dragged moves them all as far, one undo step; Shift+click
+// adds a node and takes one away, a click on one of several picked picks it alone, Ctrl+A over the graph picks every
+// node, and a click on the empty room lets them go. Moved together, they stop as a whole at a node not picked, and
+// with Ctrl the node held goes onto the grid.
+void testNodePick(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    for (int op : {1, 2, 3})
+        model.set(paramIndex(op, OpParam::Enabled), 1.0);
+    UiLayout &layout = model.layout();
+    const float xs[] = {0.15f, 0.35f, 0.15f, 0.6f}, ys[] = {0.25f, 0.25f, 0.8f, 0.8f}; // A, B, C, D
+    for (int op = 0; op < 4; ++op) {
+        layout.nodeX[op] = xs[op];
+        layout.nodeY[op] = ys[op];
+    }
+    view.poll();
+    const Point away{700.0f, 470.0f}; // off the graph's nodes and wires, under it
+    auto at = [&](int node) { return nodeCenter(layout, node); };
+    auto movedBy = [&](int node, Point was) { return Point{at(node).x - was.x, at(node).y - was.y}; };
+    auto same = [](Point a, Point b) { return std::abs(a.x - b.x) < 0.01f && std::abs(a.y - b.y) < 0.01f; };
+    auto still = [&](int node, Point was) { return same(at(node), was); };
+    // How many points on a ring around `node`, kNodeRadius + 9 out, differ from what `before` saw there.
+    auto ringPoints = [&](int node) {
+        std::vector<uint32_t> out;
+        for (int k = 0; k < 48; ++k) {
+            const float t = 2.0f * 3.14159265f * k / 48.0f;
+            out.push_back(renderer.pixel({at(node).x + std::cos(t) * (detail::kNodeRadius + 9.0f),
+                                          at(node).y + std::sin(t) * (detail::kNodeRadius + 9.0f)}));
+        }
+        return out;
+    };
+    view.mouseMove(away, {});
+    renderer.save(view, dir / "43a-nodes-unpicked.png");
+    const std::vector<uint32_t> bare = ringPoints(1);
+
+    // A box from above A's left to below B's right picks A and B, not C or D.
+    const Point a0 = at(0), b0 = at(1), c0 = at(2), d0 = at(3);
+    const Point boxFrom{a0.x - 40.0f, a0.y - 40.0f}, boxTo{b0.x + 40.0f, b0.y + 40.0f};
+    view.mouseDown(boxFrom, {});
+    view.mouseMove({(boxFrom.x + boxTo.x) * 0.5f, (boxFrom.y + boxTo.y) * 0.5f}, {});
+    view.mouseMove(boxTo, {});
+    const bool boxShot = renderer.save(view, dir / "43b-node-box.png");
+    view.mouseUp(boxTo, {});
+    view.mouseMove(away, {});
+    const bool pickedShot = renderer.save(view, dir / "43c-nodes-picked.png");
+    const std::vector<uint32_t> ringed = ringPoints(1);
+    int changed = 0;
+    for (size_t k = 0; k < bare.size(); ++k)
+        changed += bare[k] != ringed[k] ? 1 : 0;
+    // A dragged: B goes as far, C and D stay; one undo step puts both back.
+    drag(view, a0, {a0.x + 60.0f, a0.y + 20.0f});
+    const Point by = movedBy(0, a0);
+    const bool together = std::abs(by.x - 60.0f) < 0.5f && std::abs(by.y - 20.0f) < 0.5f && same(movedBy(1, b0), by) &&
+                          still(2, c0) && still(3, d0);
+    view.undo();
+    const bool undone = still(0, a0) && still(1, b0);
+    std::printf("      a box picking A and B: %d of 48 points round B ringed; A dragged (%.1f, %.1f), B (%.1f, %.1f)\n",
+                changed, by.x, by.y, movedBy(1, b0).x, movedBy(1, b0).y);
+    check(boxShot && pickedShot && changed >= 8 && together && undone,
+          "a box across the graph picks the nodes it reaches, ringed, and one dragged moves them all, one undo step");
+
+    // Undone, they are still picked: Shift+click adds C, and its press leaves it where it is; dragging B moves all three.
+    view.mouseDown(c0, {true, false, false});
+    view.mouseUp(c0, {true, false, false});
+    const bool cShown = layout.selectedNode == 2 && still(2, c0);
+    drag(view, b0, {b0.x + 30.0f, b0.y - 10.0f});
+    const Point byB = movedBy(1, b0);
+    const bool three = same(movedBy(0, a0), byB) && same(movedBy(2, c0), byB) && still(3, d0) &&
+                       std::abs(byB.x - 30.0f) < 0.5f;
+    view.undo();
+    // Shift+click takes A away again: B dragged moves B and C.
+    view.mouseDown(a0, {true, false, false});
+    view.mouseUp(a0, {true, false, false});
+    drag(view, b0, {b0.x + 30.0f, b0.y - 10.0f});
+    const bool aOut = still(0, a0) && same(movedBy(2, c0), movedBy(1, b0)) && !still(1, b0);
+    view.undo();
+    check(cShown && three && aOut, "Shift+click adds a node to those picked and takes one away");
+
+    // A click on B, one of those picked, picks it alone: dragged next, it moves alone.
+    view.mouseDown(b0, {});
+    view.mouseUp(b0, {});
+    drag(view, b0, {b0.x + 30.0f, b0.y});
+    const bool alone = !still(1, b0) && still(2, c0) && still(0, a0);
+    view.undo();
+    check(alone, "a click on one of several nodes picked picks it alone");
+
+    // Ctrl+A over the graph picks every node: D dragged moves them all. A click on the empty room lets them go.
+    view.mouseMove({800.0f, 250.0f}, {});
+    const bool took = view.seqKey(View::Key::SelectAll, false);
+    drag(view, d0, {d0.x + 20.0f, d0.y - 30.0f});
+    const Point byD = movedBy(3, d0);
+    const bool all = took && std::abs(byD.x - 20.0f) < 0.5f && same(movedBy(0, a0), byD) && same(movedBy(1, b0), byD) &&
+                     same(movedBy(2, c0), byD);
+    view.undo();
+    view.mouseDown(away, {});
+    view.mouseUp(away, {});
+    drag(view, d0, {d0.x + 20.0f, d0.y - 30.0f});
+    const bool letGo = !still(3, d0) && still(0, a0) && still(1, b0) && still(2, c0);
+    view.undo();
+    check(all && letGo, "Ctrl+A over the routing graph picks every node, and a click on its empty room lets them go");
+
+    // A and B picked and dragged down onto C: they stop as a whole above it, B as far as A.
+    drag(view, boxFrom, boxTo);
+    drag(view, a0, {a0.x, c0.y});
+    const Point byStop = movedBy(0, a0);
+    const float gap = std::hypot(at(0).x - c0.x, at(0).y - c0.y);
+    const bool stopped = byStop.y > 20.0f && at(0).y < c0.y && gap >= 2.0f * detail::kNodeRadius + 9.0f &&
+                         same(movedBy(1, b0), byStop) && still(2, c0);
+    view.undo();
+    // With Ctrl, the node held goes onto the grid's nearest point, the other as far.
+    const Modifiers ctrl{false, true, false};
+    const Point to{a0.x + 37.0f, a0.y + 23.0f};
+    view.mouseDown(a0, ctrl);
+    view.mouseMove({(a0.x + to.x) * 0.5f, (a0.y + to.y) * 0.5f}, ctrl);
+    view.mouseMove(to, ctrl);
+    view.mouseUp(to, ctrl);
+    bool onGrid = false;
+    for (int row = 0; row < detail::kRoutingGridRows; ++row)
+        for (int col = 0; col < detail::kRoutingGridCols; ++col) {
+            const Point g = detail::gridPoint(detail::kGraph, detail::kRoutingGridCols, detail::kRoutingGridRows, col, row);
+            onGrid = onGrid || (std::abs(g.x - at(0).x) < 0.5f && std::abs(g.y - at(0).y) < 0.5f);
+        }
+    const bool gridded = onGrid && same(movedBy(1, b0), movedBy(0, a0));
+    view.undo();
+    std::printf("      dragged onto C: stopped %.1f px down, %.1f px from C's center\n", byStop.y, gap);
+    check(stopped && gridded,
+          "nodes picked stop as a whole at a node not picked, and with Ctrl the one held goes onto the grid");
+}
+
 void testWireBend(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
     View view(model);
@@ -19326,6 +19456,7 @@ void run(const std::filesystem::path &dir, float scale) {
     testWireBend(dir, renderer);
     testRouteFrom(dir, renderer);
     testNodeGrid(dir, renderer);
+    testNodePick(dir, renderer);
     testRouteModes(dir, renderer);
     testPillOnTop(dir, renderer);
     testInputsScroll(dir, renderer);

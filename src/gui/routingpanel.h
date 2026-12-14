@@ -9,7 +9,8 @@
 //
 // The panel lays the graph out (its labels clear of the nodes and of each other, the switched-off nodes' ghosts under
 // OUT) and paints it, the glow behind OUT following the output's level and the nodes' halos and wires' swell following
-// what they let through; it moves the nodes (onto its grid's points with Ctrl held), connects them by their edges,
+// what they let through; it moves the nodes (onto its grid's points with Ctrl held), several at once once picked (by a
+// box dragged across the graph, Shift+click or Ctrl+A), connects them by their edges,
 // moves the routes by their ends, bends the wires, opens a label's list of modes and the panel of algorithms, and
 // offers what is the routing's in their context menus. A route's label and a matrix cell show their route's depth as a
 // knob shows a param: the View drags, types and turns it and puts the modulation's depth handles on it as it does a
@@ -90,6 +91,8 @@ public:
     void drop(const DragState &d) override;
     void release() override;
     void draggingValue(const Widget &w) override;
+    void pressing(const Widget *hit) override;
+    bool key(Key key, bool shift) override;
     bool dragsOnTouch(const Widget &w) const override;
     bool wheelOn(const Widget &w, Point p, float steps, Modifiers mods) override;
     bool blocksPan(const Widget &w) const override;
@@ -107,9 +110,10 @@ private:
     void edit(int index, double v) { routing_.edit(index, v); }
 
     // The drags of its own: a node moved, a route connected from a node's edge, a route moved by its arrowhead onto
-    // another node to go into or by its start onto another node to come from, and a wire bent sideways. What each
-    // holds, where the mouse is now and whether it has moved past a click's jitter yet (see DragState).
-    enum class DragKind { None, Node, Connect, Reroute, RerouteFrom, Bend };
+    // another node to go into or by its start onto another node to come from, a wire bent sideways, a box picking the
+    // nodes it reaches and the nodes picked moved together. What each holds, where the mouse is now and whether it has
+    // moved past a click's jitter yet (see DragState).
+    enum class DragKind { None, Node, Connect, Reroute, RerouteFrom, Bend, Box, Group };
     struct Drag {
         DragKind kind = DragKind::None;
         Widget widget;
@@ -118,8 +122,21 @@ private:
         bool dropped = false;  // let go of, rather than called off (see release())
         bool leftNode = false; // a route being dragged has been well clear of the node it comes from
         double startValue = 0.0;
+        uint32_t boxBase = 0; // a box's: the nodes picked before it, which it adds to (with Shift)
+        Point offset;         // a group's: how far it has moved them, as far as they fit
+        std::array<Point, kNodes> from{}; // and where each node picked started
     };
     void startDrag(DragKind kind, const Widget &w, Point p, bool step);
+
+    // The nodes picked to move together (a bit each), of those shown; none while one node alone is (the inspector's).
+    uint32_t picked() const;
+    // The nodes shown that `box` reaches: an operator's circle or a box's rect.
+    uint32_t nodesIn(Rect box) const;
+    // Whether the nodes picked fit moved `by` from where the drag started them: inside the graph, each clear of every
+    // node shown that isn't picked (see RoutingModel::nodePlace()). And the offset from `from` toward `to` they move
+    // to, as far as they fit along the way, sliding on across and up and down where only one of those is blocked.
+    bool groupFits(Point by) const;
+    Point groupOffset(Point from, Point to) const;
 
     // Noise has no ratio: its node shows its color instead.
     bool isNoise(int op) const;
@@ -207,6 +224,7 @@ private:
     // What its open context menu was opened on: a route (Disconnect, its modes, Reset Bend), or a node (Switch Off).
     int menuRoute_ = -1;
     int menuNode_ = -1;
+    uint32_t picked_ = 0; // the nodes picked (see picked()), as set: some may have gone from the graph since
 };
 
 } // namespace fmvibe::gui

@@ -1565,6 +1565,14 @@ what it started goes on.
       of the grid's points, and the one a dragged node sits on is lit. The marks show and go as Ctrl is pressed and
       let go of, also while the host has the keyboard (for a press, with the mouse over the editor while a window of
       the plugin's process is in front, so Ctrl held in another application shows nothing).
+    - Several nodes can be picked to move together: a box dragged across the graph's empty room picks the nodes it
+      reaches (with Shift, adds them to those picked), Shift+click on a node adds it or takes it away (starting from
+      the node the inspector shows, and showing the one it adds), and Ctrl+A with the mouse over the graph picks every
+      node shown. Each picked node has a second ring, dotted (dashed round a filter's or shaper's box), in its color a
+      little further out than the inspector's. Dragging one of them moves them all as far, in one undo step: the group
+      stops short of the nodes not picked and at the graph's edge, sliding along them as one node does, and with Ctrl
+      the node held goes onto the grid's nearest point where the whole group fits, the others moving as far. A click
+      on a node picks it alone, and a click on the empty room or elsewhere in the editor lets the pick go.
   - **Matrix** (grid): each row is a source (an operator, filter or shaper), and its cells say how much of it goes
     to each column: the operators, F1 and F2, S1 and S2, and OUT. It always lists all ten nodes and fills the
     panel's height, as far from its top as from its bottom, its cells one and a half times as wide as they are tall
