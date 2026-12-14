@@ -705,6 +705,11 @@ the plain CMake commands and installing into a host are in the [README](README.m
     one's picked there moving nothing, the + at the end then taking a click, and no scrollbar once the graph fits
     (read off the rendered pixels);
   - assigning LFOs and envelopes to a knob, a header knob and a wire label, and turning a knob;
+  - picking routing nodes: a box across the graph's empty room picking those it reaches, a second ring round each
+    (read off the rendered pixels), one of them dragged moving the others as far, one undo step, Shift+click adding
+    and taking one away, a click on a picked one picking it alone, Ctrl+A over the graph picking every node shown and
+    a click on the empty room letting them go; a group dragged onto a node not picked stopping short of it, and with
+    Ctrl putting the node held on a grid point, the others moving as far;
   - connecting operators by dragging from a node's edge (lit under the mouse), anywhere around it, while a click
     there only picks the node and a drag from further inside moves it; a drag held back over its own node once clear of
     it looping round over its top and back into it, on the ring around it whether it is selected or not, and one only just past its edge showing no loop (read off the rendered pixels), and let go there feeding it back; a filter's edge dragged onto an earlier

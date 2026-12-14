@@ -247,8 +247,9 @@ Point RoutingModel::nodeCenter(int node) const {
 // Where a node dragged to `want` goes: there, unless it would cover another node shown, when it is pushed out of
 // that one's way to kNodeGap past its outline, and kept inside the graph. A node and the one it is pushed from each
 // take a rounded box, their outlines' sum: a circle's is a point grown by its radius, a filter's or a shaper's its box.
-// Pushed into a third one with no room left, it stays where it was (and `found`, when given, is false).
-Point RoutingModel::nodePlace(int node, Point want, bool *found) const {
+// Pushed into a third one with no room left, it stays where it was (and `found`, when given, is false). The nodes in
+// `ignore` aren't in its way.
+Point RoutingModel::nodePlace(int node, Point want, bool *found, uint32_t ignore) const {
     if (found)
         *found = true;
     constexpr float kNodeGap = 10.0f; // the edges' bands, kEdgeOut each, just meet
@@ -275,7 +276,7 @@ Point RoutingModel::nodePlace(int node, Point want, bool *found) const {
     for (int pass = 0; pass < 8; ++pass) {
         bool clear = true;
         for (int other : on) {
-            if (other == node)
+            if (other == node || (ignore >> other & 1u))
                 continue;
             const Point by = push(at, other);
             if (by.x != 0.0f || by.y != 0.0f) {
