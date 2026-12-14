@@ -488,6 +488,9 @@ private:
         // The warp it plays (see warp.h) and its amount, which goes to 0 before the warp changes to another one.
         OpWarp warp = OpWarp::Off;
         double warpNow = 0.0;
+        // Its Custom wave's overtones' share as it plays (see OpParam::Overtones), moving to each block's: 1, the wave
+        // as drawn, for every other wave.
+        double overtonesNow = 1.0;
     };
 
     struct Lfo {
@@ -741,14 +744,16 @@ private:
     void renderBlock(Voice &v, double *left, double *right, uint32_t hostFrames, const ParamValues &params);
     static double turnPhase(Voice &v, int i, double phase);
     // A synced or warped operator's sample (see renderBlock()): its copies' sum and, with `sides`, their left and
-    // right. Kept out of the voices' loop: inside it, MSVC's code made the voices a twenty-fifth slower with one copy
+    // right; with `fundamental`, its Custom wave's overtones at op.overtonesNow of their level, which moves on by
+    // `overtonesStep`. Kept out of the voices' loop: inside it, MSVC's code made the voices a twenty-fifth slower with one copy
     // when no operator was synced or warped.
     struct OpSample {
         double mono = 0.0, l = 0.0, r = 0.0;
     };
     static OpSample warpedSample(Operator &op, const float *table, double offset, double factor, int copies,
                                  const UnisonGains *gains, const double *weights, bool sides,
-                                 const std::array<double, kMaxUnison> &syncIncStep, double warpStep);
+                                 const std::array<double, kMaxUnison> &syncIncStep, double warpStep,
+                                 const float *fundamental, double overtonesStep);
     // An operator's copies' increments and gains for a block, from its memos, as its Unison Curve, Pan and Blend
     // spread them (see unison.h); and each copy's share of the detune alone, for the sync's masters. Out of
     // renderBlock()'s way, which MSVC compiles the slower the more it holds.
@@ -1065,6 +1070,7 @@ private:
         UnisonSpread,
         UnisonBlend,
         WarpAmount,
+        Overtones, // operator `a`'s Custom wave's, its overtonesNow
         OpEnv,    // operator `a`'s envelope's field `b` (attack, hold, decay, sustain, release, then the three curves)
         NoiseSlope,
         Filter,   // filter `a`'s setting `b`, numbered as renderBlock()'s inputs to filterSettings()
@@ -1147,6 +1153,7 @@ private:
     struct AudioBlock {
         std::array<EnvRates, kOps> &rates;
         std::array<const float *, kOps> &wave;
+        std::array<const float *, kOps> &fundamental; // a Custom wave's first partial, while its overtones are thinned
         const std::array<OpWave, kOps> &shapes;
         std::array<double, kOps> &highestInc;
         const std::array<bool, kOps> &noise;

@@ -40,7 +40,7 @@ constexpr bool idsRoundTrip(int from, int to) {
 // an expression 1,048,576 steps, fewer than GCC, and Clang counts more of them: the late ids, which look through every
 // section, took the browser demo's Clang past it in a step of 1500.)
 constexpr int kIdCheckParts = 6, kIdCheckSteps = 12, kIdCheckStep = 750, kIdCheckPart = kIdCheckSteps * kIdCheckStep;
-static_assert(kParamCount == 53472 && kParamCount <= kIdCheckParts * kIdCheckPart);
+static_assert(kParamCount == 53478 && kParamCount <= kIdCheckParts * kIdCheckPart);
 static_assert(FMVIBE_ID_CHECK_PART >= 0 && FMVIBE_ID_CHECK_PART < kIdCheckParts);
 constexpr int kFrom = FMVIBE_ID_CHECK_PART * kIdCheckPart;
 static_assert(idsRoundTrip(kFrom, kFrom + kIdCheckStep), "param id layout overlaps");

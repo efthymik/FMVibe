@@ -222,6 +222,13 @@ void CustomWave::build() {
             table[i] = static_cast<float>(sum[i] * scale);
         table[kSize] = table[0];
     }
+    // The first partial as the tables add it in (see addPartial()), at their scale.
+    const std::vector<double> &sine = sineTable();
+    const double first = std::max(built_[0], 0.0) * scale;
+    const int shift = static_cast<int>(std::lround(built_[1] * kSize)) % kSize;
+    for (int i = 0; i < kSize; ++i)
+        fundamental_[i] = static_cast<float>(first * sine[(shift + i) & kMask]);
+    fundamental_[kSize] = fundamental_[0];
 }
 
 bool wavePartials(OpWave wave, std::array<double, 2 * kPartials> &out) {

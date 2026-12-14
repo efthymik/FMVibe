@@ -240,6 +240,7 @@ private:
     Rect shapeDone() const;
     Rect shapeReset() const;
     Rect partialRandom() const; // the partial editor's dice, left of its reset button
+    Rect partialOvertonesKnob() const; // its Overtones knob, after the partial counts
     Rect shapeGridButton(int axis, int part) const;
     Point shapeAt(double x, double y) const { return shapeAt(-1, x, y); }
     Point shapeAt(int shape, double x, double y) const;

@@ -1930,14 +1930,15 @@ std::vector<View::Widget> View::widgets() const {
         const Point base = patternRow                       ? Point{seqPatternRow().center().x, kSeqPatternHandlesY}
                            : isRatioDisplay(list[i])         ? Point{r.center().x, kRatioBox.bottom() - 1.0f}
                            : stepper && list[i].compact ? Point{well.center().x, well.bottom() + 4.5f}
-                           : list[i].compact            ? Point{r.x + 18.0f, r.y + 37.0f}
+                           : list[i].compact            ? (list[i].shrunk ? Point{r.x + 16.0f, r.y + 34.0f}
+                                                                              : Point{r.x + 18.0f, r.y + 37.0f})
                                                         : Point{r.center().x, r.y + r.w - 1.0f};
         // The Ratio readout keeps its handles clear of its box's rounded corners.
         constexpr float kStep = 10.0f;
         const float width = patternRow                ? seqPatternRow().w
                             : isRatioDisplay(list[i]) ? r.w - 9.0f
                             : stepper               ? well.w - 6.0f
-                            : list[i].compact       ? 34.0f
+                            : list[i].compact       ? (list[i].shrunk ? 30.0f : 34.0f)
                                                     : r.w;
         const float dot = sizes.dot; // the handles stay inside that width at the user's size
         const int fit = static_cast<int>((width - 2.0f * dot) / kStep) + 1;

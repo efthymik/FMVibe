@@ -430,7 +430,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     silent as an aux scaling its modulation to nothing;
   - audio-rate modulation: an operator at 3 kHz (two whole cycles a control block) putting its sidebands around an A4
     through each kind of param a voice plays by (an operator's Out, Ratio, Pitch, Detune, Freq, Phase, Pan, sustain,
-    Unison Detune, Spread and Blend, Warp Amount and send, a route's depth, FM Amount, the voice's Pitch and Pan, a
+    Unison Detune, Spread and Blend, Warp Amount and send, a Custom wave's Overtones, a route's depth, FM Amount, the voice's Pitch and Pan, a
     filter's Resonance, Drive, Morph and Out and a shaper's Drive and Output), and none without it; one swinging a
     Ratio an octave at 7 kHz aliasing 40 dB down at 2x; and one on its own pitch, level and phase, and one on many
     params at once at full depth, staying finite and ending with its note; and filter FM carrying on once an operator
@@ -466,6 +466,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     release taking a sample each, a 0.5 ms and a 1 ms attack their time, a sustain change after a 0 ms decay still
     smoothed, and a voice with a 0 ms attack at full level from its first sample;
   - a Custom wave playing the partials drawn, taken up as it is picked and changed partial by partial as it plays;
+    its Overtones at 50 % taking every partial but the first 6 dB down and at 0 to nothing, the first left as it is
+    (plainly and through a warp), and leaving another wave bit for bit as it is;
   - an operator's Phase starting its wave that far into its cycle, set or modulated; turned under a held note (a
     synced one too) playing on as a note started there, without a click, 100 % leaving it as at 0 %, a new note
     starting where the knob stands, and an LFO on it swinging a held note's phase as far both ways, from a knob at 0 %
@@ -1055,7 +1057,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
     it, its menu offering no Rename or Delete, Save Here saving into it, and the Save dialog's list of folders offering
     it and its folders after User's; the browser left on it opening on Factory once it is gone, and showing a favorite
     another instance marks;
-  - drawing a Custom wave's partials, at 16 and 64 of them too (the wheel stepping through the counts), the ones a lower count hides kept as they were, the
+  - drawing a Custom wave's partials, at 16 and 64 of them too (the wheel stepping through the counts), the ones a lower count hides kept as they were, its
+    Overtones knob after the counts dragged down thinning the wave drawn above the bars (read off the rendered
+    pixels), one undo step, the
     edit button (a pencil) by the keyboard switch opening the partial editor and closing it, as another node's tab
     in the inspector does (read off the rendered pixels), and the full-size shape editor hiding the inspector;
   - a Curve source's card: a click on its display widening it (the next card moving along), the inspector's knobs turning meanwhile, its shape's points added and dragged in the card, its
@@ -1737,7 +1741,8 @@ itself.
   EnvLoopStart, EnvLoopEnd, EnvLength, EnvSync, EnvDivision and EnvSlew, ids 137 to 144 + 50·op, then keyboard level
   scaling's KeyBreak, KeyLeftDepth, KeyRightDepth, KeyLeftCurve and KeyRightCurve, ids 145 to 149 + 50·op, which fill
   the operators' room, and past it the Rate/Level envelope's EnvRate1 to EnvRate4, EnvLevel1 to EnvLevel4 and
-  EnvRateScale, then the DX7 level's EnvOut, a retired velocity sensitivity (EnvVel) and EnvAtten, 83000 + 20·op
+  EnvRateScale, then the DX7 level's EnvOut, a retired velocity sensitivity (EnvVel), EnvAtten and a Custom wave's Overtones,
+  83000 + 20·op
   (EnvMode is 0 ADSR, 1 Curve, 2 Rates, `OpEnvMode`); the
   9th field, once Velocity, does nothing and is hidden, kept so the ids after it stay, as are the first two, once
   Coarse and Fine, since Ratio after Phase), matrix
@@ -1831,7 +1836,7 @@ itself.
   ("Mod 3 Rate"), since a name can't follow the type. A MIDI source takes CLAP MIDI events
   (controllers, channel and polyphonic aftertouch) and CLAP's pressure and brightness note expressions, as its Input
   picks.
-- Hosts are given 2,069 of the 53,472 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
+- Hosts are given 2,075 of the 53,478 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
   `src/params.h`), 1,600 of them the slots' depths and Amounts. The editor's alone are those the table marks
   `CLAP_PARAM_IS_HIDDEN` (the drawn shapes and curves, the operators' drawn envelopes' fields, the patch's own tuning, the Custom waves' partials and counts, the chain's retired order, the
   feedback's route modes and the retired fields), every slot's target, aux, curve, aux depth, aux reverse and bypass, the effect slots'
