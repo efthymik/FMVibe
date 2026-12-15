@@ -2617,9 +2617,14 @@ void View::paint(Canvas &c, Rect area) {
     paintPanels(c);
     if (headerShown)
         paintHeader(c);
-    if (shapeEditing() >= 0 || partialEditing() >= 0)
+    // An operator's drawn envelope open full size is painted in its operator's color, its widgets too, as its page is.
+    const int opEnvShown = isOpEnvCurve(shapeEditing()) ? opOfEnvCurve(shapeEditing()) : -1;
+    if (shapeEditing() >= 0 || partialEditing() >= 0) {
+        std::optional<AccentAs> accent;
+        if (opEnvShown >= 0)
+            accent.emplace(opColor(opEnvShown));
         shapes_.paintBack(c);
-    else if (panelsShown) switch (controller_.layout().view) {
+    } else if (panelsShown) switch (controller_.layout().view) {
     case RoutingView::Graph:
     case RoutingView::Matrix:
         routingPanel_.paintBack(c);
@@ -2655,7 +2660,12 @@ void View::paint(Canvas &c, Rect area) {
     // An operator's page in the inspector is painted in its operator's color, its widgets as its displays (see
     // InspectorPanel::paintBack()).
     const int opPage = panelsShown ? inspector_.opPageShown() : -1;
-    auto onOpPage = [&](const Widget &w) { return opPage >= 0 && kInspector.contains(w.rect.center()); };
+    const Rect opEnvPanel = opEnvShown >= 0 ? shapes_.shapePanel() : Rect{};
+    auto opAccent = [&](const Widget &w) {
+        return opPage >= 0 && kInspector.contains(w.rect.center())          ? opPage
+               : opEnvShown >= 0 && opEnvPanel.contains(w.rect.center()) ? opEnvShown
+                                                                          : -1;
+    };
     // The open lists (of effects, curves, EQ shapes, waves) go over everything else, the dimmed cards included.
     auto paintWidgets = [&](bool lists) {
         for (const Widget &w : list) {
@@ -2672,8 +2682,8 @@ void View::paint(Canvas &c, Rect area) {
             if (dim)
                 c.pushLayer({0.0f, 0.0f}, idleOnly ? idleOpacity() : kDimOpacity, w.rect.inset(-kWidgetReach));
             std::optional<AccentAs> accent;
-            if (onOpPage(w))
-                accent.emplace(opColor(opPage));
+            if (const int op = opAccent(w); op >= 0)
+                accent.emplace(opColor(op));
             paintWidget(c, w);
             if (dim)
                 c.popLayer();
@@ -2688,8 +2698,8 @@ void View::paint(Canvas &c, Rect area) {
             if (w.clip.w > 0.0f)
                 c.pushClip(w.clip);
             std::optional<AccentAs> accent;
-            if (onOpPage(w))
-                accent.emplace(opColor(opPage));
+            if (const int op = opAccent(w); op >= 0)
+                accent.emplace(opColor(op));
             paintEnvReadout(c, w);
             if (w.clip.w > 0.0f)
                 c.popClip();

@@ -1154,7 +1154,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     inspector's lens standing apart from the lens's face (read off the rendered pixels);
   - in every theme, a switch set on the inspector's display (the WARP tab's scope cycles) and the header's output scope
     standing apart from what they sit on, and the SEQ roll's keys in the theme's keys' colors, the strip's edge apart
-    from the panel; in Spectrum and Porcelain an operator's page lit in its operator's color (B's wave button); and in
+    from the panel; in Spectrum and Porcelain an operator's page lit in its operator's color (B's wave button), and its
+    drawn envelope's full-size editor's curve in it too, not the accent; and in
     Porcelain and Light the effects graph's IN glowing in a color, not grey (read off the rendered pixels);
   - the views' hints showing only while they help: the routing graph's and the matrix's while no node feeds another,
     or while the mouse is over a node or a matrix cell, and the effects' while the mouse is over a card's title or a

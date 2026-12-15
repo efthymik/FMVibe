@@ -2235,7 +2235,7 @@ what it started goes on.
       Slew in its title row where a Curve's has its clock list, sync, Rate and Slew (it has no Unipolar switch and no
       Phase), the loop's strip and ruler over the plot, Points | Steps, Snap and the grid under it, the point under
       the mouse in numbers, and the point menu's Set as Loop Start and Set as Loop End; Done or a view's tab closes
-      it. With Rate/Level, the display, and the well with it, is 22 px shorter (`kOpRateDisplay`), for two rows of
+      it. It is painted in its operator's color, its title, curve and controls, as the operator's page is. With Rate/Level, the display, and the well with it, is 22 px shorter (`kOpRateDisplay`), for two rows of
       knobs under it, and draws the envelope as a C4 plays it (`rateShapeOf()` in
       `src/gui/rateshape.h`, traced by the engine's own `RateEnvelope`), as the AHDSR's is drawn: its levels up the
       display on the DX7's scale (evenly in dB), its rise to L3 and its release to L4 on one time scale, each segment

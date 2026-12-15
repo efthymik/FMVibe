@@ -263,7 +263,7 @@ int shapeBase(int shape) {
 }
 
 Color ShapeEditor::shapeColor(int shape) const {
-    return isOpEnvCurve(shape)                        ? kAccent
+    return isOpEnvCurve(shape)                        ? opColor(opOfEnvCurve(shape))
            : isStripCurve(shape)                      ? kSourceColors[sourceOfCurve(shape)]
            : isClipCurve(shape) || isShaperCurve(shape) ? clipColor(shape - kMaxSources)
                                                         : kSourceColors[shape];

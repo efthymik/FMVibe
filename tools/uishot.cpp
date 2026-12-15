@@ -4427,6 +4427,27 @@ void checkThemeContrast(const std::filesystem::path &dir, Renderer &renderer) {
             check(turnedLit <= 24 && ownLit > 60,
                   ("in " + name + ", the hue turns the operators' colors as far as the accent's").c_str());
             model.hue = -1.0;
+            // B's drawn envelope open full size: its curve in B's color, not the accent (the nearest pixel to each
+            // down a column across its plot, where the curve runs; without the glow, which thins its line).
+            model.ui.opTab = InspectorTab::Envelope;
+            model.glowLevel = 0.0;
+            view.poll();
+            click(view, detail::opEnvModeButton(1).center());
+            click(view, detail::opEnvEditButton().center());
+            view.mouseMove(away, {});
+            renderer.save(view, dir / ("14y-op-env-editor-" + name + ".png"));
+            int envOp = 255, envAccent = 255;
+            const float across = shapeAt(0.5, 0.0).x;
+            for (float y = shapeAt(0.0, 1.0).y - 20.0f; y <= shapeAt(0.0, -1.0).y + 20.0f; y += 1.0f) {
+                envOp = std::min(envOp, pixelApart(renderer.pixel({across, y}), palette.ops[1]));
+                envAccent = std::min(envAccent, pixelApart(renderer.pixel({across, y}), palette.accent));
+            }
+            std::printf("      %s: B's envelope editor's curve %d from B's color, %d from the accent\n", theme, envOp,
+                        envAccent);
+            check(envOp <= 24 && envAccent > 40,
+                  ("in " + name + ", an operator's drawn envelope's full-size editor is in its operator's color").c_str());
+            click(view, kShapeDone);
+            model.glowLevel = 0.5;
         }
         if (palette.background.r + palette.background.g + palette.background.b > 1.5f) { // a light theme
             // The effects graph with nothing in it, its input loud: IN's glow, above it, tinted, not grey.
