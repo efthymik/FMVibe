@@ -1,0 +1,40 @@
+name: Linux CI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Build and test in Ubuntu 24.04
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src" \
+            -w /src \
+            ubuntu:24.04 \
+            bash /src/.github/scripts/linux-ci-24.04.sh
+
+      - name: Package Linux deliverables
+        run: |
+          mkdir -p dist/FMVibe
+          cp -r build/linux/FMVibe.vst3 dist/FMVibe/
+          cp build/linux/FMVibe.clap dist/FMVibe/
+          tar -czf dist/FMVibe-linux-x86_64.tar.gz -C dist FMVibe
+
+      - name: Upload Linux deliverables
+        uses: actions/upload-artifact@v7
+        with:
+          name: FMVibe-linux-x86_64
+          path: dist/FMVibe-linux-x86_64.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
