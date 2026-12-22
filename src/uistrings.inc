@@ -968,6 +968,7 @@ STR(SettingsMtsSaved, "Not stored in presets.")
 STR(SettingsTheme, "THEME") // the heading over the settings dialog's theme buttons
 STR(SettingsHue, "Hue") // the theme's main color, beside its slider
 STR(SettingsHueDefault, "Default") // the hue slider left at the theme's own color, after it
+STR(SettingsContrast, "Contrast") // how far the theme's colors stand apart, beside its slider
 STR(SettingsGlow, "Glow")
 STR(SettingsLinks, "Lines") // how strongly a source's dashed lines to its targets are drawn, beside its slider
 STR(SettingsGrid, "Grid") // how strongly the SEQ view's roll draws its grid, beside its slider
@@ -1296,6 +1297,7 @@ STR(MenuUserManual, "User manual") // opens the user manual in the web browser
 STR(MenuSettings, "Settings")
 STR(TipManual, "Open the user manual") // the book in the settings dialog's title row, which opens it online
 STR(TipSettingsHue, "Accent color. Double-click resets") // the settings dialog's sliders, under them
+STR(TipSettingsContrast, "Lower values soften the theme's colors. Double-click resets")
 STR(TipSettingsGlow, "Glow effect strength. Double-click resets")
 STR(TipSettingsLinks, "Strength of the modulation lines. Double-click resets")
 STR(TipSettingsGrid, "Strength of the sequencer's grid lines. Double-click resets")

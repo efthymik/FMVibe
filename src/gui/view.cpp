@@ -1385,6 +1385,7 @@ bool View::poll() {
     }
     const EditorSettings settings = controller_.editorSettings();
     if (themeIndex(settings.theme) != theme_ || shownGlow() != glow_ || shownLinks() != links_ || shownHue() != hue_ ||
+        shownContrast() != contrast_ ||
         settings.handleSize != handles_) // picked in another editor
         everywhere = true;
     if ((typing_ || fieldTyping()) && ++caretTicks_ % 32 == 0)
@@ -2606,7 +2607,8 @@ void View::paint(Canvas &c, Rect area) {
 
     theme_ = themeIndex(controller_.editorSettings().theme);
     hue_ = shownHue();
-    look = withAccentHue(kThemes[theme_], hue_); // its main color turned to the hue the settings pick
+    contrast_ = shownContrast();
+    setLook(theme_, hue_, contrast_); // its main color turned to the hue the settings pick, at their contrast
     glow_ = glowing = shownGlow();
     tintedCards = controller_.editorSettings().tintedCards;
     links_ = shownLinks();
@@ -5204,13 +5206,15 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         c.fillCircle({x, y}, 3.0f, kAccent);
         break;
     }
+    case Kind::SettingsContrast:
     case Kind::SettingsGlow:
     case Kind::SettingsLinks:
     case Kind::SettingsGrid: {
         // A track filled up to the amount, and a knob to drag along it.
-        const float amount = w.kind == Kind::SettingsLinks ? shownLinks()
-                             : w.kind == Kind::SettingsGrid ? shownGrid()
-                                                            : shownGlow();
+        const float amount = w.kind == Kind::SettingsLinks      ? shownLinks()
+                             : w.kind == Kind::SettingsGrid     ? shownGrid()
+                             : w.kind == Kind::SettingsContrast ? shownContrast()
+                                                                : shownGlow();
         const float x = w.rect.x + amount * w.rect.w, y = w.rect.center().y;
         c.fillRect({w.rect.x, y - 2.0f, w.rect.w, 4.0f}, kTrack, kRadiusMark);
         c.fillRect({w.rect.x, y - 2.0f, x - w.rect.x, 4.0f}, kAccent, kRadiusMark);
@@ -5243,7 +5247,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
     }
     case Kind::SettingsTheme: {
         // Each theme in its own colors: its panel, its name, and its operator, filter and effect colors.
-        const Palette &theme = kThemes[w.b];
+        const Palette theme = withContrast(kThemes[w.b], shownContrast()); // at the contrast the slider sets
         const bool on = themeIndex(controller_.editorSettings().theme) == w.b;
         c.fillRect(w.rect, hovered && !on ? theme.raised : theme.panel, kRadiusControl);
         c.strokeRect(w.rect, on ? kAccent : (hovered ? kDim : kBorder), on ? 1.5f : 1.0f, kRadiusControl);
@@ -5856,6 +5860,7 @@ void View::paintTooltip(Canvas &c) {
          hover_->kind != Kind::MoreButton && hover_->kind != Kind::UndoButton &&
          hover_->kind != Kind::SettingsManual &&
          hover_->kind != Kind::SettingsHue && hover_->kind != Kind::SettingsGlow &&
+         hover_->kind != Kind::SettingsContrast &&
          hover_->kind != Kind::SettingsLinks && hover_->kind != Kind::SettingsGrid &&
          hover_->kind != Kind::SettingsZoom &&
          hover_->kind != Kind::SlotBypass && hover_->kind != Kind::MacroName &&
@@ -5961,6 +5966,8 @@ void View::paintTooltip(Canvas &c) {
         text = tr(Str::TipManual);
     else if (hover_->kind == Kind::SettingsHue)
         text = tr(Str::TipSettingsHue);
+    else if (hover_->kind == Kind::SettingsContrast)
+        text = tr(Str::TipSettingsContrast);
     else if (hover_->kind == Kind::SettingsGlow)
         text = tr(Str::TipSettingsGlow);
     else if (hover_->kind == Kind::SettingsLinks)
@@ -7196,9 +7203,11 @@ void View::mouseDown(Point p, Modifiers mods) {
     case Kind::SettingsLinks:
     case Kind::SettingsGrid:
     case Kind::SettingsHue:
+    case Kind::SettingsContrast:
         drag_.kind = DragKind::Glow;
         drag_.startValue = sliderDragged() = w.kind == Kind::SettingsLinks ? shownLinks()
                                              : w.kind == Kind::SettingsGrid ? shownGrid()
+                                             : w.kind == Kind::SettingsContrast ? shownContrast()
                                              : w.kind == Kind::SettingsHue
                                                  ? static_cast<float>(shownHue() >= 0.0 ? shownHue()
                                                                                         : hueOf(kThemes[theme_].accent))
@@ -7294,6 +7303,8 @@ void View::mouseUp(Point p, Modifiers) {
             settings.gridIntensity = gridDragged_;
         else if (w.kind == Kind::SettingsHue)
             settings.accentHue = hueDragged_;
+        else if (w.kind == Kind::SettingsContrast)
+            settings.contrast = contrastDragged_;
         else
             settings.glow = glowDragged_;
         controller_.setEditorSettings(settings);
@@ -7429,7 +7440,7 @@ void View::finishDrag() {
         controller_.endEdit(paramIndex(GlobalParam::PitchBend));
         break;
     case DragKind::Glow: // the amount it was dragged to is kept only once it is let go (see mouseUp())
-        glowDragged_ = linksDragged_ = gridDragged_ = hueDragged_ = -1.0f;
+        glowDragged_ = linksDragged_ = gridDragged_ = hueDragged_ = contrastDragged_ = -1.0f;
         break;
     case DragKind::ModListScroll:
     case DragKind::ModSource:
@@ -7657,6 +7668,7 @@ bool View::dragsOnTouch(const Widget &w) const {
     case Kind::SettingsLinks:
     case Kind::SettingsGrid:
     case Kind::SettingsHue:
+    case Kind::SettingsContrast:
     case Kind::ModWheel:
     case Kind::BendWheel:
         return true;
@@ -7833,12 +7845,16 @@ void View::doubleClick(Point p, Modifiers mods) {
         startTyping(*hit);
         return;
     }
-    // The settings' sliders back to where they start: the theme's own color, the glow at half and the lines at 75 %.
-    if (hit && (hit->kind == Kind::SettingsHue || hit->kind == Kind::SettingsGlow || hit->kind == Kind::SettingsLinks ||
+    // The settings' sliders back to where they start: the theme's own color, its full contrast, the glow at half and
+    // the lines at 75 %.
+    if (hit && (hit->kind == Kind::SettingsHue || hit->kind == Kind::SettingsContrast ||
+                hit->kind == Kind::SettingsGlow || hit->kind == Kind::SettingsLinks ||
                 hit->kind == Kind::SettingsGrid)) {
         EditorSettings settings = controller_.editorSettings();
         if (hit->kind == Kind::SettingsHue)
             settings.accentHue = -1.0;
+        else if (hit->kind == Kind::SettingsContrast)
+            settings.contrast = EditorSettings::kDefaultContrast;
         else if (hit->kind == Kind::SettingsGlow)
             settings.glow = EditorSettings::kDefaultGlow;
         else if (hit->kind == Kind::SettingsLinks)

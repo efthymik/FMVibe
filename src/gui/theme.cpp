@@ -5,6 +5,7 @@
 #include <cctype>
 #include <iterator>
 #include <string_view>
+#include <utility>
 
 namespace fmvibe::gui::detail {
 
@@ -143,6 +144,82 @@ Palette withAccentHue(const Palette &palette, double hue) {
     }
     turn.accent = accent;
     return turn;
+}
+
+namespace {
+// How bright a color is to the eye (WCAG's relative luminance), and how far two stand apart by it, 1 to 21.
+float luminance(Color c) {
+    return 0.2126f * linear(c.r) + 0.7152f * linear(c.g) + 0.0722f * linear(c.b);
+}
+float contrastRatio(Color a, Color b) {
+    const float x = luminance(a), y = luminance(b);
+    return (std::max(x, y) + 0.05f) / (std::min(x, y) + 0.05f);
+}
+} // namespace
+
+Palette withContrast(const Palette &palette, double contrast) {
+    Palette soft = palette;
+    // How far from the theme as drawn the slider stands: below it less contrast, above it more, alike a step either way.
+    const float by = static_cast<float>(std::clamp(contrast, 0.0, 1.0)) - palette.contrastAsIs;
+    if (by == 0.0f)
+        return soft;
+    // Every color's lightness drawn toward kContrastPivot, so a dark theme's grounds lift and its text dims a little,
+    // and a light one's white greys and its text lightens, and the colors (not the greys, whose tint stays) less
+    // colorful; or, above it, pushed away from it and more colorful.
+    const float scale = 1.0f + kContrastLightness * by;
+    const float chroma = kContrastChroma * by;
+    auto soften = [&](Color &color) {
+        Lch lch = toLch(color);
+        lch.l = std::clamp(kContrastPivot + (lch.l - kContrastPivot) * scale, 0.0f, 1.0f);
+        const float colorful = std::clamp((lch.c - 0.03f) / 0.05f, 0.0f, 1.0f);
+        lch.c *= 1.0f + chroma * colorful * colorful * (3.0f - 2.0f * colorful);
+        color = fromLch(lch, color.a);
+    };
+    for (Color *color : {&soft.background, &soft.panel, &soft.raised, &soft.border, &soft.track, &soft.knobBody,
+                         &soft.text, &soft.dim, &soft.faint, &soft.accent, &soft.filter, &soft.fx, &soft.card,
+                         &soft.display, &soft.headerTop, &soft.headerBottom, &soft.whiteKey, &soft.whiteKeyHover,
+                         &soft.blackKey, &soft.blackKeyHover, &soft.keyLabel, &soft.nodeTop, &soft.nodeBottom})
+        soften(*color);
+    for (Color &color : soft.sources)
+        soften(color);
+    for (Color &color : soft.fxTypes)
+        soften(color);
+    for (Color &color : soft.bands)
+        soften(color);
+    for (Color &color : soft.ops)
+        soften(color);
+    // The text's three greys stand as far from the ground they stand nearest as they did, up to 4.5 : 1: drawn away
+    // from the grounds (lighter on a dark theme, darker on a light one) where they came nearer.
+    const Color grounds[] = {soft.background, soft.panel, soft.raised, soft.card, soft.display};
+    const Color was[] = {palette.background, palette.panel, palette.raised, palette.card, palette.display};
+    const float away = palette.background.r + palette.background.g + palette.background.b > 1.5f ? -0.005f : 0.005f;
+    for (auto [grey, before] : {std::pair{&soft.text, palette.text}, std::pair{&soft.dim, palette.dim},
+                                std::pair{&soft.faint, palette.faint}}) {
+        float target = 4.5f;
+        for (const Color &ground : was)
+            target = std::min(target, contrastRatio(before, ground));
+        auto least = [&](Color color) {
+            float ratio = 21.0f;
+            for (const Color &ground : grounds)
+                ratio = std::min(ratio, contrastRatio(color, ground));
+            return ratio;
+        };
+        Lch lch = toLch(*grey);
+        for (int step = 0; step < 80 && least(*grey) < target && lch.l > 0.0f && lch.l < 1.0f; ++step) {
+            lch.l += away;
+            *grey = fromLch(lch, grey->a);
+        }
+    }
+    return soft;
+}
+
+void setLook(int theme, double hue, double contrast) {
+    static int lastTheme = -1;
+    static double lastHue = -1.0, lastContrast = -1.0;
+    if (theme == lastTheme && hue == lastHue && contrast == lastContrast)
+        return;
+    look = withContrast(withAccentHue(kThemes[std::clamp(theme, 0, kThemeCount - 1)], hue), contrast);
+    lastTheme = theme, lastHue = hue, lastContrast = contrast;
 }
 
 Color fxTypeColor(FxType type) {

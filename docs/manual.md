@@ -1733,6 +1733,10 @@ your web browser. The dialog has two tabs: **Visual** and **Engine**.
   **Light**.
 - **Hue**: rotates the theme's accent color around the color wheel (Default keeps the theme's own). In Spectrum and
   Porcelain, the operators' colors rotate with it.
+- **Contrast**: how strongly the theme's colors stand apart (0 to 100 %, 90 % by default). Lower values lighten a
+  dark theme's background, darken a light theme's white and mute the colors, while text stays readable. At 90 %,
+  Midnight and Light look as designed and higher values add contrast; Spectrum and Porcelain look as designed at
+  100 %. It applies to every theme.
 - **Glow**: how strongly curves, sounding nodes and the effects graph glow (Off to 100 %, 50 % by default).
 - **Lines**: how strongly the dashed lines from a source's handle to its targets are drawn (75 % by default).
 - **Grid**: how strongly the sequencer's grid lines are drawn (50 % by default).
@@ -1861,7 +1865,7 @@ stops held notes.
 | --- | --- |
 | Presets and projects | The whole patch: parameters, routing and its layout, modulation, effects, sequencer patterns, macro names, preset info, the tuning loaded from files. |
 | Projects only | Oversampling, MPE and MTS-ESP settings, the preset the patch came from and whether it changed. |
-| Personal settings file | Theme, hue, glow, lines, grid, handle size, window size, whether the keyboard strip is collapsed, favorites, recent presets, your categories. |
+| Personal settings file | Theme, hue, contrast, glow, lines, grid, handle size, window size, whether the keyboard strip is collapsed, favorites, recent presets, your categories. |
 
 On Windows the preset folder is `Documents\FMVibe\presets`, the Import folder `Documents\FMVibe\import` and the
 settings file `%APPDATA%\FMVibe\settings.txt`. On Linux they are `~/.local/share/FMVibe/presets`,

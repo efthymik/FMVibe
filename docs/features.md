@@ -3036,6 +3036,20 @@ what it started goes on.
   moved there, keeping their hues as far apart from A's and looking as light and as colorful as in the theme (their
   chroma taken down only where the screen can't show it): Default to begin with, the theme's own color, and its hue in degrees once one is picked. It is kept as the
   theme changes, each theme taking it in its own saturation and lightness.
+  **Contrast**, a slider under Hue from 0 to 100 % (90 % to begin with), sets how far a theme's colors stand apart
+  (`withContrast()` in `src/gui/theme.cpp`). Each theme is as it is drawn at a place of its own along it
+  (`Palette::contrastAsIs`): Spectrum and Porcelain at 100 %, so they start a little softer, and Midnight and Light at
+  90 %, so they start as drawn and can go further. Below that place, each of the theme's colors has its Oklab
+  lightness drawn toward 0.7 and its chroma taken down (the greys' faint tint left alone), so a dark theme's grounds
+  lift and its text dims a little, a light theme's white greys and its text lightens, and the operators', sources' and
+  effects' colors turn pastel. Above it (Midnight and Light), the lightness is pushed away from 0.7 instead and the
+  colors made more colorful (as far as the screen shows), so Midnight's grounds deepen and Light's text darkens. It
+  moves at one rate along the whole slider, a step above the theme as drawn changing it as much as a step below:
+  across the whole slider, a quarter of a color's distance from 0.7 and 40 % of its chroma, so Spectrum at 0 % is a
+  quarter of the way to 0.7 and Midnight at 100 % 2.5 % further from it. The text's three greys are
+  then drawn away from the grounds as far as keeps them as far from the ground they stand nearest as they were in the
+  theme, up to 4.5 : 1. The theme buttons above it show each theme at the contrast set. It is kept as the theme changes, and shows
+  its amount after it (0 % too, not Off).
   **Glow**, a slider from Off to 100 % (50 % to begin with), makes the curves in the graphs (envelopes, LFOs, filter
   and effect responses) glow, drawing them a little thinner: the higher, the stronger and wider the halo. It sets the
   halos that sounding operators and the effects graph's nodes and wires feather out with too: as they are drawn at 75
@@ -3044,12 +3058,12 @@ what it started goes on.
   the accent, since a grey glow would read as a shadow there. At
   Off the effects graph shows no level (and the editor doesn't repaint for it), and an operator's halo is a plain
   ring.
-  The editor shows it while it is dragged and keeps it when it is let go, as it does Hue and Lines; a double-click on
-  any of the three sliders puts it back to where it starts (Hue to Default). **Lines**, a slider like it from Off to
+  The editor shows it while it is dragged and keeps it when it is let go, as it does Hue, Contrast and Lines; a
+  double-click on any of the four sliders puts it back to where it starts (Hue to Default, Contrast to 90 %). **Lines**, a slider like it from Off to
   100 % (75 % to begin with), sets how strongly the dashed lines from a source's handle to what it modulates (and the
   one a handle being dragged trails) are drawn: Off draws none, 100 % draws them opaque. **Grid**, a slider like it
   from Off to 100 % (50 % to begin with, and a double-click puts it back), sets how strongly the Seq view's roll draws
-  its grid lines: Off draws none, 100 % twice as strongly as 50 %. With the mouse resting on any of the four sliders
+  its grid lines: Off draws none, 100 % twice as strongly as 50 %. With the mouse resting on any of the five sliders
   (not while one is dragged), a tooltip under it says what it sets and that a double-click puts it back. **Handles**, Small (to begin
   with), Medium or Large, draws the depth handles and their **+n** pills bigger, each step about half a pixel more in
   radius and a pixel more across, in the same places (so on an I/O tab label or a cell, Large ones overlap a
@@ -3057,7 +3071,7 @@ what it started goes on.
   Plain (to begin with) or Tinted, tints each effect's and source card's face with its own color in Spectrum and
   Porcelain, as those themes drew their cards before they were plain (switched off, faintly); Midnight and Light
   outline their cards in their colors instead, so there its name and buttons are faint and disabled, taking no
-  click. All seven are yours rather than the
+  click. All eight are yours rather than the
   project's: they are kept in `%APPDATA%\FMVibe\settings.txt`, every FMVibe editor uses them, and other open editors
   switch along. **Zoom**, under Cards, is the editor's size (`UiLayout::zoom`, 100 % the default size at the window's
   DPI) as a stepper: its - and + go through 100, 125, 150 and 200 %, a zoom between two steps (a window dragged)

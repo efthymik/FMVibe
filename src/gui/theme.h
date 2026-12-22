@@ -89,6 +89,9 @@ struct Palette {
     float capShadow = 0.0f;    // a shadow under each knob cap, this dark
     float panelShadow = 0.0f;  // a soft shadow under the panels and the tab shown, this dark, which then go unoutlined
     float cardShadow = 0.0f;   // a soft shadow under the effect and source cards, this dark
+    // Where the contrast slider (EditorSettings::contrast) shows the theme as it is drawn here: softer below, and more
+    // contrasty above where it is under 1 (see withContrast()).
+    float contrastAsIs = 1.0f;
 };
 static_assert(static_cast<int>(FxType::Count) == 19, "a color for each effect type in every theme");
 
@@ -181,7 +184,8 @@ inline constexpr Palette kThemes[] = {
       Color::hex(0xA3E635), Color::hex(0x22D3EE), Color::hex(0xCBD5E1), Color::hex(0xE879F9),
       Color::hex(0x2DD4BF), Color::hex(0xE0B878), Color::hex(0xA8A8AD), Color::hex(0x93B4FD),
       Color::hex(0xF0A898)},
-     {Color::hex(0x6AA3F0), Color::hex(0x4CC9B0), Color::hex(0xEFB46F)}},
+     {Color::hex(0x6AA3F0), Color::hex(0x4CC9B0), Color::hex(0xEFB46F)},
+     false, {}, 0.0f, {}, {}, 0.0f, 0.0f, 0.0f, 0.9f}, // as drawn at 90 % contrast, more contrasty above
     {"Light", Str::ThemeLight, // crisp: white cards and knob caps on a cool gray, with deep, saturated colors
      Color::hex(0xD5DAE3), Color::hex(0xF3F5F8), Color::hex(0xE4E8EF), Color::hex(0xC3CAD6), Color::hex(0xCDD3DD),
      Color::hex(0xFFFFFF),
@@ -207,7 +211,8 @@ inline constexpr Palette kThemes[] = {
       Color::hex(0x4F8A0B), Color::hex(0x0780A0), Color::hex(0x3B6A8C), Color::hex(0xB01ECA),
       Color::hex(0x0B857A), Color::hex(0x9A6A1C), Color::hex(0x5F6066), Color::hex(0x3A5FC0),
       Color::hex(0xA23E2E)},
-     {Color::hex(0x2F67D0), Color::hex(0x0B8A75), Color::hex(0xB86E0E)}},
+     {Color::hex(0x2F67D0), Color::hex(0x0B8A75), Color::hex(0xB86E0E)},
+     false, {}, 0.0f, {}, {}, 0.0f, 0.0f, 0.0f, 0.9f}, // as drawn at 90 % contrast, more contrasty above
 };
 constexpr int kThemeCount = static_cast<int>(std::size(kThemes));
 // A source left out of a theme's list would be drawn black.
@@ -229,6 +234,21 @@ Color withHue(Color color, float hue);
 // `hue`, 0 to 1, as withHue() turns it, and there the other operators' turned as far round Oklab's wheel, keeping
 // how light and how colorful they look; one below 0 leaves it its own.
 Palette withAccentHue(const Palette &palette, double hue);
+// The theme `palette` at `contrast`, 0 to 1 (EditorSettings::contrast): at its contrastAsIs as it is; below it, every
+// color's Oklab lightness drawn toward kContrastPivot and its chroma taken down (the greys' faint tint left alone), so
+// a dark theme's grounds lift and its colors soften and a light one's white greys; above it (Midnight's and Light's),
+// every color's lightness pushed away from the pivot and its chroma lifted, so a dark theme's grounds deepen and a
+// light one's text darkens. Either way at one rate along the slider: kContrastLightness and kContrastChroma of their
+// distance from the pivot and of their chroma for the whole slider's length. The text's greys then stand as far from
+// the ground they stand nearest as they did, up to 4.5 : 1. One pivot serves every theme: it lies nearer the dark
+// themes' text than their grounds, so they lift more than their text dims.
+constexpr float kContrastPivot = 0.7f;
+constexpr float kContrastLightness = 0.25f;
+constexpr float kContrastChroma = 0.4f;
+Palette withContrast(const Palette &palette, double contrast);
+// Paints in theme `theme` (of kThemes), its main color turned to `hue` (withAccentHue()) and at `contrast`
+// (withContrast()): sets `look`, worked out again only when they differ from the last call's.
+void setLook(int theme, double hue, double contrast);
 
 // The theme being painted: View::paint() sets it from the controller first, so the names below always
 // stand for the colors of the editor painting.

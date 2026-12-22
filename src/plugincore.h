@@ -161,6 +161,7 @@ public:
         gui::EditorSettings settings;
         settings.theme = userSettings.theme;
         settings.accentHue = userSettings.hue;
+        settings.contrast = userSettings.contrast;
         settings.glow = userSettings.glow;
         settings.handleSize = userSettings.handleSize;
         settings.linkIntensity = userSettings.links;
@@ -277,6 +278,7 @@ protected:
     void storeEditorSettings(const gui::EditorSettings &settings) override {
         userSettings.theme = settings.theme;
         userSettings.hue = settings.accentHue;
+        userSettings.contrast = settings.contrast;
         userSettings.glow = settings.glow;
         userSettings.handleSize = settings.handleSize;
         userSettings.links = settings.linkIntensity;

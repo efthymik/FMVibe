@@ -247,6 +247,7 @@ enum class WidgetKind {
     SettingsCards,  // b = 1 tints a flat theme's cards with their own color, 0 leaves them plain
     SettingsGlow,   // the slider for how strongly the graphs' curves glow
     SettingsHue,    // the slider for the theme's main color
+    SettingsContrast, // the slider for how far the theme's colors stand apart
     SettingsLinks,  // the slider for how strongly the sources' dashed lines are drawn
     SettingsGrid,   // the slider for how strongly the SEQ view's roll draws its grid
     SettingsZoom,   // the editor's zoom, a stepper: b = 0 its field (a click types a zoom), -1 its - and 1 its +

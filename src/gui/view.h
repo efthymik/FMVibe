@@ -891,6 +891,11 @@ private:
     float shownLinks() const {
         return linksDragged_ >= 0.0f ? linksDragged_ : static_cast<float>(controller_.editorSettings().linkIntensity);
     }
+    float contrastDragged_ = -1.0f;          // the CONTRAST slider's amount while it is dragged, else -1
+    float shownContrast() const {
+        return contrastDragged_ >= 0.0f ? contrastDragged_ : static_cast<float>(controller_.editorSettings().contrast);
+    }
+    float contrast_ = 1.0f;                  // the contrast painted last
     float gridDragged_ = -1.0f;              // the GRID slider's amount while it is dragged, else -1
     float shownGrid() const override {
         return gridDragged_ >= 0.0f ? gridDragged_ : static_cast<float>(controller_.editorSettings().gridIntensity);
@@ -904,6 +909,7 @@ private:
         return drag_.widget.kind == Kind::SettingsLinks  ? linksDragged_
                : drag_.widget.kind == Kind::SettingsGrid ? gridDragged_
                : drag_.widget.kind == Kind::SettingsHue  ? hueDragged_
+               : drag_.widget.kind == Kind::SettingsContrast ? contrastDragged_
                                                          : glowDragged_;
     }
     bool ctrlHeld_ = false; // see setCtrl()

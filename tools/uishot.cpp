@@ -312,10 +312,11 @@ public:
     TuningStatus tuning; // MTS-ESP's tuning, as the plugin would tell
     int tuningChoices = 0, mappingChoices = 0; // the overflow menu's load entries picked
     EditorSettings editorSettings() const override {
-        return {.theme = themeName, .accentHue = hue, .glow = glowLevel, .handleSize = handles, .linkIntensity = links,
-                .gridIntensity = grid, .seqFull = seqFull, .tintedCards = tinted};
+        return {.theme = themeName, .accentHue = hue, .contrast = contrast, .glow = glowLevel, .handleSize = handles,
+                .linkIntensity = links, .gridIntensity = grid, .seqFull = seqFull, .tintedCards = tinted};
     }
     bool tinted = false;
+    double contrast = EditorSettings::kDefaultContrast;
     double grid = EditorSettings::kDefaultGridIntensity;
     bool seqFull = true;
     bool hasTempo() const override { return offersTempo; }
@@ -347,6 +348,7 @@ protected:
     void storeEditorSettings(const EditorSettings &settings) override {
         themeName = settings.theme;
         hue = settings.accentHue;
+        contrast = settings.contrast;
         glowLevel = settings.glow;
         handles = settings.handleSize;
         links = settings.linkIntensity;
@@ -4414,7 +4416,9 @@ void checkThemeContrast(const std::filesystem::path &dir, Renderer &renderer) {
         return std::max({r, g, b}) - std::min({r, g, b});
     };
     for (const char *theme : {"Spectrum", "Porcelain", "Midnight", "Light"}) {
-        const detail::Palette &palette = detail::kThemes[detail::themeIndex(theme)];
+        // The theme as the editor paints it, at the contrast a new user's settings have.
+        const detail::Palette &drawn = detail::kThemes[detail::themeIndex(theme)];
+        const detail::Palette palette = detail::withContrast(drawn, EditorSettings::kDefaultContrast);
         const std::string name = theme;
         FakeController model;
         model.themeName = theme;
@@ -4463,11 +4467,12 @@ void checkThemeContrast(const std::filesystem::path &dir, Renderer &renderer) {
         if (palette.flat) {
             check(opLit <= 24, ("in " + name + ", an operator's page is lit in its operator's color").c_str());
             // The hue turned a quarter of the wheel from the accent's: B's color turns as far with it.
-            model.hue = detail::hueOf(palette.accent) + 0.25;
+            model.hue = detail::hueOf(drawn.accent) + 0.25;
             model.hue -= std::floor(model.hue);
             view.mouseMove(away, {});
             renderer.save(view, dir / ("14y-op-color-hue-" + name + ".png"));
-            const Color turned = detail::withAccentHue(palette, model.hue).ops[1];
+            const Color turned =
+                detail::withContrast(detail::withAccentHue(drawn, model.hue), EditorSettings::kDefaultContrast).ops[1];
             const uint32_t lit = renderer.pixel({sine.x + 3.0f, sine.center().y});
             const int turnedLit = pixelApart(lit, turned), ownLit = pixelApart(lit, palette.ops[1]);
             std::printf("      %s: with the hue turned, B's lit wave %d from its turned color, %d from its own\n", theme,
@@ -19285,7 +19290,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // The GLOW slider sets how strongly the graphs' curves glow, on both pages, once it is let go.
     auto glowAt = [&](float amount) {
         const Rect track = detail::settingsGlow(dialog);
-        return Point{track.x + track.w * amount, dialog.y + detail::kSettingsLookY + 117.0f};
+        return Point{track.x + track.w * amount, track.center().y};
     };
     view.mouseDown(glowAt(0.2f), {});
     view.mouseMove(glowAt(0.75f), {});
@@ -19311,7 +19316,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // LINES, under GLOW, sets how strongly a source's dashed lines are drawn, 75 % to begin with, once it is let go.
     auto linesAt = [&](float amount) {
         const Rect track = detail::settingsLinks(dialog);
-        return Point{track.x + track.w * amount, dialog.y + detail::kSettingsLookY + 149.0f};
+        return Point{track.x + track.w * amount, track.center().y};
     };
     const bool linesStart = model.links == 0.75;
     view.mouseDown(linesAt(0.75f), {});
@@ -19328,7 +19333,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // GRID, under LINES: at 50 % to begin with, dragged to its end, double-clicked back to 50 %.
     auto gridAt = [&](float amount) {
         const Rect track = detail::settingsGrid(dialog);
-        return Point{track.x + track.w * amount, dialog.y + detail::kSettingsLookY + 181.0f};
+        return Point{track.x + track.w * amount, track.center().y};
     };
     const bool gridStart = model.grid == EditorSettings::kDefaultGridIntensity;
     view.mouseDown(gridAt(0.5f), {});
@@ -19343,7 +19348,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // begin with; the accent then takes it (read off the rendered pixels: the slider's knob, in the accent).
     auto hueAt = [&](float hue) {
         const Rect track = detail::settingsHue(dialog);
-        return Point{track.x + track.w * hue, dialog.y + detail::kSettingsLookY + 85.0f};
+        return Point{track.x + track.w * hue, track.center().y};
     };
     const bool hueStarts = model.hue < 0.0;
     view.mouseDown(hueAt(0.2f), {});
@@ -19356,6 +19361,124 @@ void run(const std::filesystem::path &dir, float scale) {
     const float knobHue = detail::hueOf(Color::hex(renderer.pixel(hueAt(0.6f)) & 0xFFFFFF));
     check(hueStarts && hueKept && hueSet && hueShot && std::abs(knobHue - 0.6f) < 0.02f && model.themeName == "Midnight",
           "the settings dialog's HUE slider turns the theme's main color");
+    // CONTRAST, under HUE: at 90 % to begin with (where Midnight is as drawn), set once it is let go, lower lifting a
+    // dark theme's grounds and, in Midnight, higher deepening them (read off the rendered pixels: the editor's
+    // background, in Midnight and in Spectrum), its amount shown after it at 0 % too, not Off; and a double-click
+    // putting it back.
+    auto contrastAt = [&](float amount) {
+        const Rect track = detail::settingsContrast(dialog);
+        return Point{track.x + track.w * amount, track.center().y};
+    };
+    {
+        const Point ground{6.0f, 300.0f}; // the editor's background, left of the panels, under the dialog's shade
+        auto groundLight = [&](const char *shot) {
+            renderer.save(view, dir / shot);
+            const uint32_t px = renderer.pixel(ground);
+            return ((px >> 16) & 0xFF) + ((px >> 8) & 0xFF) + (px & 0xFF);
+        };
+        view.mouseMove({dialog.x + 24.0f, dialog.y + 30.0f}, {});
+        const bool contrastStarts = model.contrast == EditorSettings::kDefaultContrast;
+        const uint32_t asDrawn = groundLight("14m-settings-contrast-full.png");
+        view.mouseDown(contrastAt(0.9f), {});
+        view.mouseMove(contrastAt(0.3f), {});
+        const bool contrastKept = model.contrast == EditorSettings::kDefaultContrast; // only once it is let go
+        view.mouseUp(contrastAt(0.3f), {});
+        const bool contrastSet = std::abs(model.contrast - 0.3) < 1e-3;
+        view.mouseMove({dialog.x + 24.0f, dialog.y + 30.0f}, {});
+        const uint32_t soft = groundLight("14m-settings-contrast.png");
+        view.mouseDown(contrastAt(0.3f), {});
+        view.mouseMove({contrastAt(0.0f).x - 40.0f, contrastAt(0.0f).y}, {});
+        view.mouseUp({contrastAt(0.0f).x - 40.0f, contrastAt(0.0f).y}, {});
+        const bool softest = model.contrast == 0.0 && renderer.save(view, dir / "14m-settings-contrast-zero.png");
+        view.mouseDown(contrastAt(0.0f), {});
+        view.mouseMove({contrastAt(1.0f).x + 40.0f, contrastAt(1.0f).y}, {});
+        view.mouseUp({contrastAt(1.0f).x + 40.0f, contrastAt(1.0f).y}, {});
+        view.mouseMove({dialog.x + 24.0f, dialog.y + 30.0f}, {});
+        const bool most = model.contrast == 1.0 && groundLight("14m-settings-contrast-most.png") < asDrawn;
+        click(view, closeDialog);
+        view.mouseMove({600.0f, 328.0f}, {});
+        const bool mostShot = renderer.save(view, dir / "14m-contrast-midnight-most.png");
+        clickMenu(view, kMenuSettings);
+        view.mouseDown(contrastAt(1.0f), {});
+        view.mouseMove({contrastAt(0.0f).x - 40.0f, contrastAt(0.0f).y}, {});
+        view.mouseUp({contrastAt(0.0f).x - 40.0f, contrastAt(0.0f).y}, {});
+        click(view, closeDialog);
+        view.mouseMove({600.0f, 328.0f}, {});
+        const bool editorShots = renderer.save(view, dir / "14m-contrast-midnight.png");
+        clickMenu(view, kMenuSettings);
+        click(view, theme(0)); // Spectrum, at the same contrast
+        click(view, closeDialog);
+        click(view, kRoutingTab);
+        view.mouseMove({600.0f, 328.0f}, {});
+        const bool spectrumShot = renderer.save(view, dir / "14m-contrast-spectrum.png");
+        click(view, kFxTab);
+        clickMenu(view, kMenuSettings);
+        click(view, theme(midnight));
+        doubleClick(view, contrastAt(0.5f));
+        check(contrastStarts && contrastKept && contrastSet && soft > asDrawn + 30 && softest && most && mostShot &&
+                  editorShots &&
+                  spectrumShot && model.contrast == EditorSettings::kDefaultContrast && model.themeName == "Midnight",
+              "the settings dialog's CONTRAST slider softens the theme, a double-click putting it back");
+    }
+    // withContrast() on every theme: at its contrastAsIs (100 % for Spectrum and Porcelain, 90 % for Midnight and
+    // Light) each color as it is; at 0 and half way there a dark theme's grounds lighter and a light one's darker, the
+    // colors less colorful; at 100 % in Midnight and Light the text further from the background and the colors no less
+    // colorful; and the text's greys as far from the ground they stand nearest as they were, up to 4.5 : 1 (WCAG's
+    // ratio, with a little room for rounding).
+    {
+        auto luminance = [](Color c) {
+            auto linear = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+            return 0.2126f * linear(c.r) + 0.7152f * linear(c.g) + 0.0722f * linear(c.b);
+        };
+        auto ratio = [&](Color a, Color b) {
+            const float x = luminance(a), y = luminance(b);
+            return (std::max(x, y) + 0.05f) / (std::min(x, y) + 0.05f);
+        };
+        auto same = [](Color a, Color b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
+        auto spread = [](Color c) { return std::max({c.r, c.g, c.b}) - std::min({c.r, c.g, c.b}); };
+        bool asIs = true, softer = true, stronger = true, readable = true;
+        const bool points = detail::kThemes[detail::themeIndex("Spectrum")].contrastAsIs == 1.0f &&
+                            detail::kThemes[detail::themeIndex("Porcelain")].contrastAsIs == 1.0f &&
+                            detail::kThemes[detail::themeIndex("Midnight")].contrastAsIs == 0.9f &&
+                            detail::kThemes[detail::themeIndex("Light")].contrastAsIs == 0.9f;
+        for (const detail::Palette &palette : detail::kThemes) {
+            const detail::Palette unchanged = detail::withContrast(palette, palette.contrastAsIs);
+            asIs = asIs && same(unchanged.background, palette.background) && same(unchanged.text, palette.text) &&
+                   same(unchanged.accent, palette.accent) && same(unchanged.sources[0], palette.sources[0]) &&
+                   same(unchanged.whiteKey, palette.whiteKey);
+            const bool dark = luminance(palette.background) < 0.2f;
+            if (palette.contrastAsIs < 1.0f) {
+                const detail::Palette strong = detail::withContrast(palette, 1.0);
+                stronger = stronger &&
+                           ratio(strong.text, strong.background) > ratio(palette.text, palette.background) &&
+                           (dark ? luminance(strong.background) < luminance(palette.background)
+                                 : luminance(strong.text) < luminance(palette.text)) &&
+                           spread(strong.accent) >= spread(palette.accent) - 0.03f; // a few levels: at the gamut's edge
+            }
+            for (const double contrast : {0.0, 0.5 * palette.contrastAsIs, 1.0}) {
+                const detail::Palette soft = detail::withContrast(palette, contrast);
+                if (contrast < palette.contrastAsIs)
+                    softer = softer && (dark ? luminance(soft.background) > luminance(palette.background)
+                                             : luminance(soft.background) < luminance(palette.background)) &&
+                             spread(soft.accent) < spread(palette.accent);
+                for (auto grey : {&detail::Palette::text, &detail::Palette::dim, &detail::Palette::faint}) {
+                    float was = 4.5f, now = 21.0f; // against the ground it stands nearest
+                    for (auto ground : {&detail::Palette::background, &detail::Palette::panel, &detail::Palette::raised,
+                                        &detail::Palette::card, &detail::Palette::display}) {
+                        was = std::min(was, ratio(palette.*grey, palette.*ground));
+                        now = std::min(now, ratio(soft.*grey, soft.*ground));
+                    }
+                    readable = readable && now >= was - 0.05f;
+                }
+            }
+        }
+        if (!(points && asIs && softer && stronger && readable))
+            std::printf("      withContrast(): points %d, as is %d, softer %d, stronger %d, readable %d\n", points,
+                        asIs, softer, stronger, readable);
+        check(points && asIs && softer && stronger && readable,
+              "withContrast() leaves each theme as it is where it is drawn, softens it lower and, in Midnight and "
+              "Light, makes it more contrasty higher, the text as readable as it was");
+    }
     // A double-click puts HUE back to the theme's own color, GLOW to half and LINES to 75 %.
     doubleClick(view, hueAt(0.3f));
     doubleClick(view, glowAt(0.9f));
@@ -19365,35 +19488,41 @@ void run(const std::filesystem::path &dir, float scale) {
     // Each slider shows its tooltip under it while the mouse rests on it, and none while it is dragged (read off the
     // rendered pixels just inside the tooltip's top, clear of its text, against the dialog with the mouse on its title).
     {
-        const float sliderBottoms[] = {98.0f, 130.0f, 162.0f, 194.0f}; // HUE, GLOW, LINES, GRID, from the LOOK line
-        const float sliderYs[] = {85.0f, 117.0f, 149.0f, 181.0f};
-        const char *tipShots[] = {"14k-settings-hue-tip.png", "14k-settings-glow-tip.png", "14k-settings-lines-tip.png",
+        const Rect tracks[] = {detail::settingsHue(dialog), detail::settingsContrast(dialog),
+                               detail::settingsGlow(dialog), detail::settingsLinks(dialog),
+                               detail::settingsGrid(dialog)};
+        const char *tipShots[] = {"14k-settings-hue-tip.png", "14k-settings-contrast-tip.png",
+                                  "14k-settings-glow-tip.png", "14k-settings-lines-tip.png",
                                   "14k-settings-grid-tip.png"};
         bool tips = true;
-        for (int i = 0; i < 4; ++i) {
-            const Point under{dialog.x + 176.0f, dialog.y + detail::kSettingsLookY + sliderBottoms[i] + 7.0f};
-            const Point on{dialog.x + 176.0f, dialog.y + detail::kSettingsLookY + sliderYs[i]};
+        for (int i = 0; i < 5; ++i) {
+            const Point under{dialog.x + 176.0f, tracks[i].bottom() + 7.0f};
+            // (CONTRAST held where it stands, and not moved, so the drag leaves the colors read as they were.)
+            const float at = static_cast<float>(EditorSettings::kDefaultContrast);
+            const Point on{i == 1 ? tracks[i].x + tracks[i].w * at : dialog.x + 176.0f, tracks[i].center().y};
+            const float by = i == 1 ? 0.0f : 1.0f;
             view.mouseMove({dialog.x + 24.0f, dialog.y + 30.0f}, {});
             renderer.save(view, dir / "14k-settings-no-tip.png");
             const uint32_t bare = renderer.pixel(under);
             view.mouseMove(on, {});
             tips = tips && renderer.save(view, dir / tipShots[i]) && renderer.pixel(under) != bare;
             view.mouseDown(on, {});
-            view.mouseMove({on.x + 1.0f, on.y}, {});
+            view.mouseMove({on.x + by, on.y}, {});
             renderer.save(view, dir / "14k-settings-dragged.png");
             tips = tips && renderer.pixel(under) == bare;
-            view.mouseUp({on.x + 1.0f, on.y}, {});
+            view.mouseUp({on.x + by, on.y}, {});
             doubleClick(view, on);
         }
         check(tips && model.hue < 0.0 && model.glowLevel == 0.5 && model.links == 0.75 &&
-                  model.grid == EditorSettings::kDefaultGridIntensity,
+                  model.grid == EditorSettings::kDefaultGridIntensity &&
+                  model.contrast == EditorSettings::kDefaultContrast,
               "the settings dialog's sliders show a tooltip under them while the mouse rests on them, not while dragged");
     }
     model.glowLevel = 0.0;
     model.links = 0.75;
     // HANDLES picks the depth handles' size, Small to begin with, leaving the patch alone.
     auto handlesButton = [&](int size) {
-        return Point{detail::settingsHandles(dialog, size).center().x, dialog.y + detail::kSettingsLookY + 216.0f};
+        return detail::settingsHandles(dialog, size).center();
     };
     const ParamValues handlesBefore = model.values;
     const bool startsSmall = model.handles == 0;

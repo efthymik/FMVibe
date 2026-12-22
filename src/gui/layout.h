@@ -1753,7 +1753,7 @@ inline double partialBarFromLevel(double level) {
 // and buttons (from kSettingsLookY), ENGINE's OVERSAMPLING, then MPE (kSettingsMpeY down) and TUNING (kSettingsTuningY
 // down), and on both the version and the license at the bottom. One height for both tabs, ENGINE's, the taller.
 constexpr float kSettingsW = 380.0f;
-constexpr float kSettingsH = 480.0f;
+constexpr float kSettingsH = 512.0f;
 constexpr float kSettingsBodyY = 81.0f;                    // the line under the tabs
 constexpr float kSettingsMpeY = kSettingsBodyY + 134.0f;   // the divider above MPE
 constexpr float kSettingsTuningY = kSettingsMpeY + 110.0f; // above TUNING
@@ -1808,34 +1808,38 @@ constexpr float kSettingsTrackW = 276.0f - kSettingsTrackX; // ending where they
 inline Rect settingsHue(Rect panel) {
     return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 72.0f, kSettingsTrackW, 26.0f};
 }
+// The contrast slider, like it; CONTRAST before it, its amount after: how far the theme's colors stand apart.
+inline Rect settingsContrast(Rect panel) {
+    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 104.0f, kSettingsTrackW, 26.0f};
+}
 // The glow slider, like it; GLOW before it, its amount after.
 inline Rect settingsGlow(Rect panel) {
-    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 104.0f, kSettingsTrackW, 26.0f};
+    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 136.0f, kSettingsTrackW, 26.0f};
 }
 // Under it, the LINES slider, like it: how strongly a source's dashed lines are drawn.
 inline Rect settingsLinks(Rect panel) {
-    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 136.0f, kSettingsTrackW, 26.0f};
+    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 168.0f, kSettingsTrackW, 26.0f};
 }
 // Under it, the GRID slider, like it: how strongly the SEQ view's roll draws its grid.
 inline Rect settingsGrid(Rect panel) {
-    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 168.0f, kSettingsTrackW, 26.0f};
+    return {panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 200.0f, kSettingsTrackW, 26.0f};
 }
 // Under that, HANDLES and the depth handles' sizes: small, medium and large.
 inline Rect settingsHandles(Rect panel, int size) {
     constexpr float kStep = (kSettingsTrackW + 4.0f) / 3.0f;
-    return {panel.x + kSettingsTrackX + size * kStep, panel.y + kSettingsLookY + 202.0f, kStep - 4.0f, 28.0f};
+    return {panel.x + kSettingsTrackX + size * kStep, panel.y + kSettingsLookY + 234.0f, kStep - 4.0f, 28.0f};
 }
 // Under them, CARDS and its Plain (0) and Tinted (1), as wide as two of the handles' sizes.
 inline Rect settingsCards(Rect panel, int tinted) {
     constexpr float kStep = (kSettingsTrackW + 4.0f) / 3.0f;
-    return {panel.x + kSettingsTrackX + tinted * kStep, panel.y + kSettingsLookY + 236.0f, kStep - 4.0f, 28.0f};
+    return {panel.x + kSettingsTrackX + tinted * kStep, panel.y + kSettingsLookY + 268.0f, kStep - 4.0f, 28.0f};
 }
 // Under them, ZOOM and its stepper's field, as wide as CARDS' two buttons, with its - and + (`side` -1 and 1) at its
 // ends (`side` 0 the field).
 constexpr float kSettingsZoomZone = 22.0f; // each end's button
 inline Rect settingsZoom(Rect panel, int side = 0) {
     constexpr float kStep = (kSettingsTrackW + 4.0f) / 3.0f;
-    const Rect field{panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 270.0f, 2.0f * kStep - 4.0f, 28.0f};
+    const Rect field{panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 302.0f, 2.0f * kStep - 4.0f, 28.0f};
     if (side < 0)
         return {field.x, field.y, kSettingsZoomZone, field.h};
     if (side > 0)
@@ -1843,7 +1847,7 @@ inline Rect settingsZoom(Rect panel, int side = 0) {
     return field;
 }
 // Under ZOOM, the line saying the tab's settings are the user's.
-constexpr float kSettingsLookSavedY = 312.0f; // from kSettingsLookY
+constexpr float kSettingsLookSavedY = 344.0f; // from kSettingsLookY
 static_assert(kSettingsLookY + kSettingsLookSavedY + 16.0f + 8.0f <= kSettingsFootY);
 inline Rect settingsClose(Rect panel) {
     return {panel.right() - 38.0f, panel.y + 14.0f, 24.0f, 24.0f};

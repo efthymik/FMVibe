@@ -92,6 +92,9 @@ public:
         settings_.handleSize = std::clamp(std::atoi(setting("handleSize").c_str()), 0, EditorSettings::kMaxHandleSize);
         const std::string hue = setting("hue");
         settings_.accentHue = hue.empty() ? -1.0 : std::min(std::atof(hue.c_str()), 1.0);
+        const std::string contrast = setting("contrast");
+        settings_.contrast =
+            contrast.empty() ? EditorSettings::kDefaultContrast : std::clamp(std::atof(contrast.c_str()), 0.0, 1.0);
         const std::string links = setting("linkIntensity");
         settings_.linkIntensity =
             links.empty() ? EditorSettings::kDefaultLinkIntensity : std::clamp(std::atof(links.c_str()), 0.0, 1.0);
@@ -248,6 +251,8 @@ protected:
             js_set_setting("theme", settings.theme.c_str());
         if (settings.accentHue != settings_.accentHue)
             js_set_setting("hue", std::to_string(settings.accentHue).c_str());
+        if (settings.contrast != settings_.contrast)
+            js_set_setting("contrast", std::to_string(settings.contrast).c_str());
         if (settings.glow != settings_.glow)
             js_set_setting("glow", std::to_string(settings.glow).c_str());
         if (settings.handleSize != settings_.handleSize)

@@ -67,6 +67,7 @@ std::vector<View::Widget> View::settingsWidgets() const {
     for (int i = 0; i < kThemeCount; ++i)
         add(Kind::SettingsTheme, settingsTheme(panel, i), -1, i);
     add(Kind::SettingsHue, settingsHue(panel));
+    add(Kind::SettingsContrast, settingsContrast(panel));
     add(Kind::SettingsGlow, settingsGlow(panel));
     add(Kind::SettingsLinks, settingsLinks(panel));
     add(Kind::SettingsGrid, settingsGrid(panel));
@@ -162,18 +163,19 @@ void View::paintSettings(Canvas &c) {
         c.text({panel.x + 24.0f, tuningY + 84.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsMtsSaved), kTextLabel,
                kFaint, Align::Left);
     } else {
-        // VISUAL: THEME and the themes, their main color's hue, the glow, the sources' lines, the roll's grid, the depth handles'
-        // size and the cards.
+        // VISUAL: THEME and the themes, their main color's hue, the contrast, the glow, the sources' lines, the roll's
+        // grid, the depth handles' size and the cards.
         const float lookY = panel.y + kSettingsLookY;
         c.text({panel.x + 24.0f, lookY + 8.0f, 200.0f, 16.0f}, tr(Str::SettingsTheme), kTextLabel, kFaint, Align::Left,
                true);
-        // A slider's name before it, and its amount after (Off at 0).
-        auto slider = [&](Rect track, Str name, float amount) {
+        // A slider's name before it, and its amount after (Off at 0, unless it has no off).
+        auto slider = [&](Rect track, Str name, float amount, bool offAtZero = true) {
             c.text({panel.x + 24.0f, track.y, kSettingsLabelW, track.h}, tr(name), kTextLabel, kDim, Align::Left, true);
             char text[16];
             std::snprintf(text, sizeof(text), "%.0f %%", amount * 100.0f);
             c.text({track.right() + 14.0f, track.y, panel.right() - 24.0f - track.right() - 14.0f, track.h},
-                   amount > 0.0f ? text : tr(Str::ValueOff), kTextLabel, amount > 0.0f ? kText : kDim, Align::Left);
+                   amount > 0.0f || !offAtZero ? text : tr(Str::ValueOff), kTextLabel,
+                   amount > 0.0f || !offAtZero ? kText : kDim, Align::Left);
         };
         { // HUE, and its hue in degrees after it, or Default while it is the theme's own
             const Rect track = settingsHue(panel);
@@ -185,6 +187,7 @@ void View::paintSettings(Canvas &c) {
             c.text({track.right() + 14.0f, track.y, panel.right() - 24.0f - track.right() - 14.0f, track.h},
                    hue >= 0.0 ? text : tr(Str::SettingsHueDefault), kTextLabel, hue >= 0.0 ? kText : kDim, Align::Left);
         }
+        slider(settingsContrast(panel), Str::SettingsContrast, shownContrast(), false);
         slider(settingsGlow(panel), Str::SettingsGlow, shownGlow());
         slider(settingsLinks(panel), Str::SettingsLinks, shownLinks());
         slider(settingsGrid(panel), Str::SettingsGrid, shownGrid());

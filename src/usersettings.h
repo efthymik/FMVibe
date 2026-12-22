@@ -16,6 +16,7 @@ struct UserSettings {
     std::string theme;
     double glow = 0.5;
     double hue = -1.0; // the theme's main color as a hue, 0 to 1, or -1 for the theme's own
+    double contrast = 0.9; // how far the theme's colors stand apart, 0 (softest) to 1 (the most)
     int handleSize = 0; // the depth handles' and pills' size, 0 to kMaxHandleSize
     double links = 0.75; // how strongly the dashed lines from a source to its targets are drawn
     double grid = 0.5;   // how strongly the SEQ view's roll draws its grid lines

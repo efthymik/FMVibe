@@ -469,11 +469,12 @@ private:
 // The editor's look: the user's rather than the patch's or the project's, so every FMVibe editor uses it, whichever
 // project it is in, and presets leave it alone. Read and written as a whole (see Controller::editorSettings()).
 struct EditorSettings {
-    // Where the glow, the lines' strength and the grid's start, as a new user's settings have them (a double-click on
-    // their sliders puts them back).
+    // Where the glow, the lines' strength, the grid's and the contrast start, as a new user's settings have them (a
+    // double-click on their sliders puts them back).
     static constexpr double kDefaultGlow = 0.5;
     static constexpr double kDefaultLinkIntensity = 0.75;
     static constexpr double kDefaultGridIntensity = 0.5;
+    static constexpr double kDefaultContrast = 0.9;
     static constexpr int kMaxHandleSize = 2;
 
     // The color theme, by name (see View::themeName(); any other means the default).
@@ -481,6 +482,10 @@ struct EditorSettings {
     // The theme's main color, its accent, as a hue 0 to 1 round the color wheel from red, or below 0 for the theme's
     // own (as to begin with); kept as the theme changes.
     double accentHue = -1.0;
+    // How far the theme's colors stand apart, 0 (softest) to 1 (the most), 90 % to begin with: Spectrum and Porcelain
+    // as drawn at 100 % and softer below, Midnight and Light as drawn at 90 % (see Palette::contrastAsIs and
+    // withContrast()).
+    double contrast = kDefaultContrast;
     // How strongly the curves in the editor's graphs glow, 0 (not at all) to 1.
     double glow = kDefaultGlow;
     // How big the depth handles and their "+n" pills are drawn: 0 (the smallest, to begin with) to kMaxHandleSize.
@@ -503,6 +508,7 @@ struct EditorSettings {
     EditorSettings clamped() const {
         EditorSettings held = *this;
         held.accentHue = accentHue < 0.0 ? accentHue : std::min(accentHue, 1.0);
+        held.contrast = std::clamp(contrast, 0.0, 1.0);
         held.glow = std::clamp(glow, 0.0, 1.0);
         held.handleSize = std::clamp(handleSize, 0, kMaxHandleSize);
         held.linkIntensity = std::clamp(linkIntensity, 0.0, 1.0);

@@ -155,6 +155,8 @@ UserSettings parsed(const std::string &text) {
             settings.theme = line.substr(6);
         else if (line.starts_with("glowLevel=")) // a plain "glow=" came before the 50 % default: left alone
             settings.glow = std::clamp(number(line.c_str() + 10), 0.0, 1.0);
+        else if (line.starts_with("contrast="))
+            settings.contrast = std::clamp(number(line.c_str() + 9), 0.0, 1.0);
         else if (line.starts_with("hue="))
             settings.hue = std::min(number(line.c_str() + 4), 1.0);
         else if (line.starts_with("handleSize="))
@@ -274,6 +276,8 @@ bool writeFile(const std::filesystem::path &file, const UserSettings &settings) 
             << '\n';
         if (settings.hue >= 0.0)
             out << "hue=" << settings.hue << '\n';
+        if (settings.contrast != 0.9)
+            out << "contrast=" << settings.contrast << '\n';
         if (settings.zoom > 0.0)
             out << "zoom=" << settings.zoom << '\n';
         if (settings.keysCollapsed)
@@ -365,6 +369,8 @@ UserSettings merged(const UserSettings &base, const UserSettings &mine, const Us
         out.glow = mine.glow;
     if (mine.hue != base.hue)
         out.hue = mine.hue;
+    if (mine.contrast != base.contrast)
+        out.contrast = mine.contrast;
     if (mine.handleSize != base.handleSize)
         out.handleSize = mine.handleSize;
     if (mine.links != base.links)
