@@ -867,7 +867,7 @@ What the plugin does and how its editor works, in full. Building and installing 
     either way. Switched, it fades over 10 ms rather than clicking. **Spread** (0 to begin with, at the end of its first
     row) spaces its stages' corners evenly in octaves about where the sweep puts them, up to 3 octaves from the first
     to the last, as an analog phaser's parts spread them: its notches unevenly apart, a less regular, more vocal
-    sweep.
+    sweep. Its card has two rows: Rate, Depth, Center and Spread over Feedback, Stages (a stepper) and Mix.
   - **Flanger**: a 1–15 ms Delay that an LFO (Rate, 0–20 Hz) sweeps by Depth (from 1 − 0.95 Depth times it to
     1 + 0.95 Depth times it, evenly in octaves, so the notches move as evenly in pitch both ways; its line is read
     between samples on a cubic, so what goes round keeps its top), with Feedback of either sign (a
@@ -956,7 +956,8 @@ What the plugin does and how its editor works, in full. Building and installing 
     with) holds each side between samples taken that often, the steps between folding the top back down as such
     converters did; **Smooth** (50 % to begin with) blends in what a 12 dB low-pass just under half Rate makes of it,
     as a converter's output filter does; **Mix** blends it with the dry sound. Its display draws two cycles of a sine
-    and the steps it makes of them, eased as Smooth takes their edges off, with the bits and the rate over it.
+    and the steps it makes of them, eased as Smooth takes their edges off, with the bits and the rate over it. Under
+    the display, Bits, a stepper, centered over Rate, Smooth and Mix.
 
   The phaser, flanger and chorus keep their feedback from ringing louder: what they send round is scaled so their level
   across the spectrum stays where it was without it. Effect knobs can be modulated like any other. Their levels and
@@ -1785,9 +1786,9 @@ what it started goes on.
     double-click takes the resonance away. A notch's handle sits on the 0 dB line and only moves across (Alt-drag
     or scroll for its width), and a double-click sets its Q back to 1. A band switched off shows a faint handle;
     pressing it switches the band on (and it can be dragged on from there).
-    Under the display, a chip for each band: its power symbol and its number (in the band's color while it plays),
-    which together switch the band on and off, and its shape's icon, which opens the list of shapes over the
-    display. Either part of a chip, or a band's handle, picks the band the row of knobs under the chips (Freq, Gain
+    Under the display, a chip for each band: its power symbol, which switches the band on and off (leaving the band
+    picked as it is), its number (in the band's color while it plays) and its shape's icon, which opens the list of
+    shapes over the display. The number or the shape, or a band's handle, picks the band the row of knobs under the chips (Freq, Gain
     and Q, as large as a one-row card's) sets; its chip is ringed in its color, and its handle filled and ringed, as a point picked on any display is. Amount, the row's fourth knob, is the whole EQ's. The band picked isn't saved: a card shows its first band to begin with.
 
     A **split** shows in the row as a container card holding its bands, its grey outline a little outside the cards
@@ -2539,7 +2540,7 @@ what it started goes on.
     modulation's range, a tick where the amount is set and a white dot where it is now, and its label each
     modulation's range just above it, clear of its solid fill.
 - **Steppers**: the header's Voices, an operator's Unison and Mult (fixed), a shaper's Stack (a voice's and an
-  effect's, without a label), the phase disperser's Stages, a MIDI source's CC and the Seq card's Speed, Length, Octave and Transpose show as steppers
+  effect's, without a label), the phase disperser's and the phaser's Stages, the Lo-Fi's Bits, a MIDI source's CC and the Seq card's Speed, Length, Octave and Transpose show as steppers
   rather than knobs: the number in a field, − and + at the field's ends and its steps along the field's foot, a tick
   each where they fit 2.5 px apart or more (the one set lit), else a track filled to the value (from its middle where
   the range has 0 there), with no line across it. Every other

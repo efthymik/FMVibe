@@ -3884,6 +3884,43 @@ void testChorus(const std::filesystem::path &dir, Renderer &renderer) {
           "render a chorus mid-sweep, three voices, in Midnight and Spectrum");
 }
 
+// An effect card's stepper about `knob` (the knob's place it takes): its field found by the cursor (up and down over
+// its number, a hand over its - and +), its + and - each stepping `param` by one, an undo step each, all undone.
+bool fxStepperSteps(View &view, const FakeController &model, Point knob, int param) {
+    float numberY = -1.0f;
+    for (float y = knob.y - 20.0f; y <= knob.y + 24.0f && numberY < 0.0f; y += 1.0f) {
+        view.mouseMove({knob.x, y}, {});
+        if (view.cursor() == CursorKind::Vertical)
+            numberY = y + 3.0f; // a little into the field
+    }
+    float plusX = -1.0f, minusX = -1.0f;
+    for (float x = knob.x; x < knob.x + 60.0f && plusX < 0.0f && numberY >= 0.0f; x += 1.0f) {
+        view.mouseMove({x, numberY}, {});
+        if (view.cursor() == CursorKind::Hand)
+            plusX = x + 4.0f;
+    }
+    for (float x = knob.x; x > knob.x - 60.0f && minusX < 0.0f && numberY >= 0.0f; x -= 1.0f) {
+        view.mouseMove({x, numberY}, {});
+        if (view.cursor() == CursorKind::Hand)
+            minusX = x - 4.0f;
+    }
+    if (numberY < 0.0f || plusX < 0.0f || minusX < 0.0f)
+        return false;
+    const double start = model.value(param);
+    click(view, {minusX, numberY});
+    const bool down = model.value(param) == start - 1.0;
+    view.mouseMove({minusX, numberY + 300.0f}, {}); // away, so the next click isn't a double-click
+    click(view, {plusX, numberY});
+    view.mouseMove({plusX, numberY + 300.0f}, {});
+    click(view, {plusX, numberY});
+    const bool up = model.value(param) == start + 1.0;
+    view.undo();
+    const bool undoneUp = model.value(param) == start;
+    view.undo();
+    view.undo();
+    return down && up && undoneUp && model.value(param) == start;
+}
+
 // The effects' newer controls: the shaper's oversampling in its title's menu only (2x checked to begin with, 4x and 8x
 // offered, 1x not), its Tone; the delay's Duck, the compressor's detector high-pass, the reverb's Diffusion in its
 // second row and Low Cut, High Cut and Mix in its third (Mix at the bottom right), the phaser's Spread and the flanger's TZF switch between its Feedback and Mix; then the
@@ -3932,6 +3969,10 @@ void renderNewerControls(const std::filesystem::path &dir, Renderer &renderer) {
     const bool reverbMix =
         turned(fxKnob(model, 3, 2, 3, detail::kReverbKnobsY[2]), 20.0f, paramIndex(3, FxParam::ReverbMix));
     const bool spread = turned(fxKnob(model, 4, 3, 4, 211.0f), 20.0f, paramIndex(4, FxParam::PhaserSpread));
+    // The phaser's Stages, a stepper between Feedback and Mix.
+    check(fxStepperSteps(view, model, fxKnob(model, 4, 1, 3, 266.0f), paramIndex(4, FxParam::PhaserStages)) &&
+              turned(fxKnob(model, 4, 0, 3, 266.0f), 20.0f, paramIndex(4, FxParam::PhaserFeedback)),
+          "the phaser's Stages is a stepper between Feedback and Mix, its - and + an undo step a click");
     const Point tzf{fxCardX(model, 5) + fxCardW(model, 5) * 0.5f, 180.0f + 266.0f};
     click(view, tzf);
     const bool throughZero = model.value(paramIndex(5, FxParam::FlangerThroughZero)) == 1.0;
@@ -3960,17 +4001,24 @@ void renderNewerControls(const std::filesystem::path &dir, Renderer &renderer) {
         return out;
     };
     const std::vector<uint32_t> eightBits = pixels();
-    const bool bits = turned(fxKnob(model, 6, 0, 4), -30.0f, paramIndex(lofi, FxParam::LoFiBits));
+    // Bits, a stepper centered under the display: its - and + step it, and its number dragged down takes fewer bits.
+    const Point bitsAt = fxKnob(model, 6, 1, 3, detail::kLoFiBitsY);
+    const bool bitsSteps = fxStepperSteps(view, model, bitsAt, paramIndex(lofi, FxParam::LoFiBits));
+    const bool bits = turned(bitsAt, -30.0f, paramIndex(lofi, FxParam::LoFiBits));
     const std::vector<uint32_t> fewer = pixels();
     int moved = 0;
     for (size_t i = 0; i < eightBits.size(); ++i)
         moved += eightBits[i] != fewer[i];
-    const bool rate = turned(fxKnob(model, 6, 1, 4), -15.0f, paramIndex(lofi, FxParam::LoFiRate));
+    // Rate, Smooth and Mix in the row under it.
+    const bool rate = turned(fxKnob(model, 6, 0, 3, 266.0f), -15.0f, paramIndex(lofi, FxParam::LoFiRate));
+    const bool smooth = turned(fxKnob(model, 6, 1, 3, 266.0f), 15.0f, paramIndex(lofi, FxParam::LoFiSmooth));
+    const bool mix = turned(fxKnob(model, 6, 2, 3, 266.0f), -15.0f, paramIndex(lofi, FxParam::LoFiMix));
     view.poll();
     std::filesystem::remove(dir / "28b-lofi-scratch.png");
     std::printf("      Lo-Fi: %d pixels of its display move as Bits turns\n", moved);
-    check(added && bits && rate && moved > 100 && renderer.save(view, dir / "28b-lofi.png"),
+    check(added && bits && rate && smooth && mix && moved > 100 && renderer.save(view, dir / "28b-lofi.png"),
           "the Lo-Fi comes from the list of effects, its knobs turn and its display follows Bits");
+    check(bitsSteps, "the Lo-Fi's Bits is a stepper centered under its display, its - and + an undo step a click");
     fxScrolled = 0.0f;
 }
 
@@ -18262,21 +18310,29 @@ void run(const std::filesystem::path &dir, float scale) {
     click(view, peqShapeItem(1, PeqType::HighCut));
     check(model.value(peqTypeIndex(2, 1)) == static_cast<double>(PeqType::HighCut),
           "the band's list picks its shape");
-    // The knobs set the band picked: the second, its shape clicked; a click on the first's number switches it off
-    // and picks it, and another switches it back on.
+    // The knobs set the band picked: the second, its shape clicked; a click on the first's number picks it, leaving
+    // it on, and its power symbol switches it off and on, leaving the band picked as it is.
     {
         const double first = model.value(peqGainIndex(2, 0)), second = model.value(peqGainIndex(2, 1));
         drag(view, peqKnob(1), {peqKnob(1).x, peqKnob(1).y - 40.0f});
         const double secondTurned = model.value(peqGainIndex(2, 1));
         const bool turnedSecond = secondTurned > second && model.value(peqGainIndex(2, 0)) == first;
         click(view, chipNumber(0));
-        const bool firstOff = model.value(peqOnIndex(2, 0)) == 0.0;
+        const bool firstOn = model.value(peqOnIndex(2, 0)) == 1.0;
         drag(view, peqKnob(1), {peqKnob(1).x, peqKnob(1).y + 40.0f});
         const bool turnedFirst = model.value(peqGainIndex(2, 0)) < first &&
                                  model.value(peqGainIndex(2, 1)) == secondTurned;
-        click(view, chipNumber(0));
-        check(firstOff && model.value(peqOnIndex(2, 0)) == 1.0,
-              "a Param EQ chip's number switches its band off and on, as its power symbol does");
+        check(firstOn, "a Param EQ chip's number picks its band, leaving it switched on");
+        model.set(peqGainIndex(2, 0), first);
+        click(view, chipPower(1));
+        const bool secondOff = model.value(peqOnIndex(2, 1)) == 0.0;
+        view.mouseMove({chipPower(1).x, chipPower(1).y + 300.0f}, {}); // away, so the next click isn't a double-click
+        drag(view, peqKnob(1), {peqKnob(1).x, peqKnob(1).y - 40.0f});
+        const bool stillFirst = model.value(peqGainIndex(2, 0)) > first &&
+                                model.value(peqGainIndex(2, 1)) == secondTurned;
+        click(view, chipPower(1));
+        check(secondOff && model.value(peqOnIndex(2, 1)) == 1.0 && stillFirst,
+              "a Param EQ chip's power symbol switches its band off and on, leaving the band picked as it is");
         model.set(peqGainIndex(2, 0), first);
         model.set(peqGainIndex(2, 1), second);
         check(turnedSecond && turnedFirst, "a Param EQ's knobs set the band whose chip was clicked");

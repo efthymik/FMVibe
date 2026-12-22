@@ -869,7 +869,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - making sources unipolar and bipolar from their menus (an envelope's and an LFO's card, a macro's knob and
     handle, the mod wheel and the note source's display);
   - dragging a Param EQ band's handle, and Alt-dragging it for its Q; its bands' chips: a click on one, its shape
-    or a band's handle picking the band its knobs set, its power symbol and its number turning the band on and off,
+    or a band's handle picking the band its knobs set, its number leaving the band on, its power symbol turning the
+    band on and off and leaving the band picked as it was,
     a switched-off band's handle pressed switching it on, undoably, and
     its shape's list (the third band's inside the card) picking the shape, a notch's handle moving only across, and
     its Amount knob setting the whole EQ's amount;
@@ -963,7 +964,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - the disperser's and widener's displays following their params as modulation takes them (read off the rendered
     pixels); the shaper's oversampling picked in its title's menu (2x to 8x, the one in force checked, undoably), its
     Tone, the delay's Duck, the compressor's SC HP, the reverb's Diffusion (its second row), Low Cut and High Cut (its third) and the
-    phaser's Spread turning, the reverb's Mix at its card's bottom right, the flanger's TZF switching, and the Lo-Fi added from the list of effects, its knobs
+    phaser's Spread turning, its Stages a stepper between Feedback and Mix (its - and + an undo step a click), the reverb's Mix at its card's bottom right, the flanger's TZF switching, and the Lo-Fi added from the list of effects, its Bits
+    a stepper centered under its display (its - and + an undo step a click), its Rate, Smooth and Mix under it
     turning and its display following Bits (read off the rendered pixels); the disperser's Stages a stepper, its - and +
     and a drag each one undo step; and the disperser's Key Track and Stretch
     knobs turning, each one undo step, Stretch in whole steps, its

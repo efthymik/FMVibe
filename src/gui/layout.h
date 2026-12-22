@@ -1202,6 +1202,9 @@ constexpr float kReverbKnobsY[] = {158.0f, 212.0f, 266.0f};
 // under its LINK: down the card from its top, the lower row where it always was, the others moved down toward it as
 // far as the smaller knobs of a row of four let them, the display taking the room.
 constexpr float kFxKnobsY1 = 211.0f, kFxKnobsY2 = 266.0f, kShaperKnobsY = 245.0f;
+// The Lo-Fi's Bits stepper, alone in its row: higher than a row of knobs, so its label, under the room its depth
+// handles take, stays nearer the stepper than the knobs under it.
+constexpr float kLoFiBitsY = 200.0f;
 // The flanger's and frequency shifter's lower row, Feedback and Mix with TZF or nothing between: this share of the card
 // in from either side, further in than a row of three's ends, so Feedback's label stays clear of the card's edge.
 constexpr float kFxPairX = 0.21f;
@@ -1280,7 +1283,7 @@ inline Rect fxDisplayIn(Rect card, FxType type) {
     const bool twoRows = type == FxType::Delay || type == FxType::ParamEq || type == FxType::Compressor ||
                          type == FxType::Reverb || type == FxType::Phaser || type == FxType::Flanger ||
                          type == FxType::Chorus || type == FxType::Filter || type == FxType::FreqShifter ||
-                         type == FxType::Utility || type == FxType::Disperser;
+                         type == FxType::Utility || type == FxType::Disperser || type == FxType::LoFi;
     // The filter's slope switch, the delay's SYNC, LINK and PING-PONG, the phaser's and flanger's SYNC, STEREO and
     // polarity and the chorus's voices go under their displays.
     const bool switchesUnder = type == FxType::Phaser || type == FxType::Flanger || type == FxType::Chorus ||
@@ -1289,6 +1292,7 @@ inline Rect fxDisplayIn(Rect card, FxType type) {
     // take more of it.
     const float bottom = type == FxType::Reverb      ? 130.0f
                          : switchesUnder             ? 163.0f
+                         : type == FxType::LoFi      ? 178.0f // over its Bits stepper (kLoFiBitsY)
                          : type == FxType::ParamEq   ? 180.0f // its chips under it (kPeqChipY)
                          : twoRows                   ? 185.0f
                          : type == FxType::Shaper    ? 195.0f
@@ -1515,8 +1519,8 @@ inline Rect peqChip(Rect card, int band) {
 }
 inline Rect peqChipPower(Rect chip) { return {chip.x, chip.y, 26.0f, chip.h}; } // where the power symbol is drawn
 inline Rect peqChipShape(Rect chip) { return {chip.right() - 34.0f, chip.y, 34.0f, chip.h}; }
-// What switches the band on and off: the power symbol and the number, everything left of the shape.
-inline Rect peqChipSwitch(Rect chip) { return {chip.x, chip.y, peqChipShape(chip).x - chip.x, chip.h}; }
+// What switches the band on and off: the power symbol alone (the number, as the rest of the chip, picks the band).
+inline Rect peqChipSwitch(Rect chip) { return peqChipPower(chip); }
 // Its row of knobs under the chips, as large as a one-row card's: the band picked's Freq, Gain and Q, then Amount.
 constexpr float kPeqKnobsY = 256.0f, kPeqKnobD = 36.0f;
 inline Point peqKnobCenter(Rect card, int i) {

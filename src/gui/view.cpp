@@ -1407,13 +1407,14 @@ bool View::isRatioTarget(int param) {
 
 bool View::isStepperParam(int param) {
     // The voice limit, an operator's unison count and fixed Mult, a shaper's Stack (a voice's and an effect's), the
-    // phase disperser's Stages, a MIDI source's controller number, and the sequencer's Speed, patterns' Length, Octave
-    // and Transpose; every other stepped value stays a knob.
+    // phase disperser's and the phaser's Stages, the Lo-Fi's Bits, a MIDI source's controller number, and the
+    // sequencer's Speed, patterns' Length, Octave and Transpose; every other stepped value stays a knob.
     if (param < 0)
         return false;
     if (param == paramIndex(GlobalParam::Voices) || opOfField(param, OpParam::Unison) >= 0 ||
         opOfField(param, OpParam::FixedMult) >= 0 || fxFieldOf(param) == FxParam::ShaperStack ||
-        fxFieldOf(param) == FxParam::DisperserStages ||
+        fxFieldOf(param) == FxParam::DisperserStages || fxFieldOf(param) == FxParam::PhaserStages ||
+        fxFieldOf(param) == FxParam::LoFiBits ||
         param == paramIndex(SeqParam::Rate) || param == paramIndex(SeqParam::Octave) ||
         param == paramIndex(SeqParam::Transpose))
         return true;
@@ -2255,8 +2256,8 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
             const Point h = peqHandle(area, slot, band);
             add(Kind::PeqPoint, {h.x - 8.0f, h.y - 8.0f, 16.0f, 16.0f}, peqQIndex(slot, band), slot, band);
         }
-        // Each band's chip: its power symbol and number switch it on and off, and its shape opens the list
-        // of shapes; either picks the band, whose knobs show.
+        // Each band's chip: its power symbol switches it on and off, its shape opens the list of shapes, and the
+        // rest of it, its number, picks the band, whose knobs show (as its shape does).
         for (int band = 0; band < kPeqBands; ++band) {
             const Rect chip = peqChip(card, band);
             add(Kind::PeqBand, chip, -1, slot, band);
@@ -2402,8 +2403,9 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
                   {synced ? nullptr : tr(Str::LabelRate), tr(Str::LabelDepth), tr(Str::LabelCenter),
                    tr(Str::LabelSpread)},
                   kFxKnobsY1);
-            knobs({at(FxParam::PhaserStages), at(FxParam::PhaserFeedback), at(FxParam::PhaserMix)},
-                  {tr(Str::LabelStages), tr(Str::LabelFeedback), tr(Str::LabelMix)}, kFxKnobsY2);
+            // Stages, a stepper, in the middle between Feedback and Mix.
+            knobs({at(FxParam::PhaserFeedback), at(FxParam::PhaserStages), at(FxParam::PhaserMix)},
+                  {tr(Str::LabelFeedback), tr(Str::LabelStages), tr(Str::LabelMix)}, kFxKnobsY2);
             break;
         }
         knobs({rate, at(FxParam::FlangerDepth), at(FxParam::FlangerDelay)},
@@ -2447,8 +2449,10 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
               {tr(Str::LabelSize), tr(Str::LabelWidth), tr(Str::LabelHighPass), tr(Str::LabelMix)});
         break;
     case FxType::LoFi:
-        knobs({at(FxParam::LoFiBits), at(FxParam::LoFiRate), at(FxParam::LoFiSmooth), at(FxParam::LoFiMix)},
-              {tr(Str::LabelBits), tr(Str::LabelRate), tr(Str::LabelSmooth), tr(Str::LabelMix)});
+        // Bits, a stepper, centered under the display, over Rate, Smooth and Mix.
+        knobs({-1, at(FxParam::LoFiBits), -1}, {nullptr, tr(Str::LabelBits), nullptr}, kLoFiBitsY);
+        knobs({at(FxParam::LoFiRate), at(FxParam::LoFiSmooth), at(FxParam::LoFiMix)},
+              {tr(Str::LabelRate), tr(Str::LabelSmooth), tr(Str::LabelMix)}, kFxKnobsY2);
         break;
     case FxType::Utility: {
         // On its display, a handle for each knob: Gain's on the strip at its left, Pan's at the top of the
@@ -7005,8 +7009,7 @@ void View::mouseDown(Point p, Modifiers mods) {
     case Kind::PeqBand:
         fxPanel_.showBand(w.a, w.b);
         break;
-    case Kind::PeqBandOn: // its knobs show too
-        fxPanel_.showBand(w.a, w.b);
+    case Kind::PeqBandOn: // switching it alone, the band picked left as it is
         edit(w.param, value(w.param) >= 0.5 ? 0.0 : 1.0);
         break;
     case Kind::KeysToggle:

@@ -1180,8 +1180,8 @@ A three-band parametric EQ with a spectrum analyzer.
 
 On the display, drag a band's numbered handle for frequency and gain, Alt+drag or scroll on it for Q, and
 double-click it to flatten it. A switched-off band shows a faint handle; pressing it switches the band on. Under the
-display, each band has a chip: its power symbol and number switch the band, its shape icon opens the shape list. The
-knobs below set the selected band.
+display, each band has a chip: its power symbol switches the band on and off, its number selects the band, and its
+shape icon opens the shape list. The knobs below set the selected band.
 
 #### Filter
 
