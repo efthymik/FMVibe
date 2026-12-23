@@ -242,14 +242,6 @@ void targetsIcon(Canvas &c, Point m, Color color) {
     arrowTip(c, {m.x + 4.0f, m.y}, 1.0f, 0.0f, 3.0f, color, 1.3f);
 }
 
-void axisIcon(Canvas &c, Point m, int axis, Color color) {
-    const float dx = axis == 0 ? 1.0f : 0.0f, dy = axis == 0 ? 0.0f : 1.0f;
-    const Point a{m.x - dx * 5.5f, m.y - dy * 5.5f}, b{m.x + dx * 5.5f, m.y + dy * 5.5f};
-    c.line(a, b, color, 1.2f);
-    arrowTip(c, a, -dx, -dy, 2.5f, color, 1.2f);
-    arrowTip(c, b, dx, dy, 2.5f, color, 1.2f);
-}
-
 // A filter type's response in a few strokes, for the type buttons: frequency across, level up.
 void filterIcon(Canvas &c, Rect r, FilterType type, Color color) {
     std::vector<double> key = curveKey(Curve::FilterIcon, r);

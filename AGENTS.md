@@ -1073,7 +1073,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - a Curve source's card: as wide as the others, the inspector's knobs turning while it shows its shape, its shape's
     points added and dragged in it, its shape's menu inverting, reversing, shifting and resetting the shape (each one
     undo step) and copying it into another Curve source, both cards then edited in place, the arrow after its Snap opening
-    the grid's steppers, which step each axis by a click and the wheel, leave the shape and Snap alone and close at a click
+    the grid's size, whose numbers a drag and the wheel step, leave the shape and Snap alone and close at a click
     around them (over the plot or the title row, doing nothing else) or Escape (read off the rendered pixels),
     Steps drawing a step with a plain click and Snap snapping a point unless Ctrl is held, and its full-size editor
     greying the card's editor out (taking no clicks), its plot dimmed (read off the rendered pixels), until it closes,

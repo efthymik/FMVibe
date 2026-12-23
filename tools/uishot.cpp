@@ -1199,15 +1199,12 @@ void drag(View &view, Point from, Point to) {
 // Undo and redo at the left of the toolbar.
 const Point kUndoButton = detail::undoButton(0).center();
 const Point kRedoButton = detail::undoButton(1).center();
-// The LFO shape editor's reset button (the note curve's further left), and its grid's buttons: per axis (0 across)
-// a step down (part 0), the count, a step up.
+// The LFO shape editor's reset button (the note curve's further left), and its grid's numbers: across (0), and up and
+// down.
 constexpr Point kShapeReset{kShapeDone.x - 34.0f, 152.0f};
 constexpr Point kNoteCurveReset = kShapeReset; // the note source's and velocity's, where a Curve's is
-Point shapeGrid(int axis, int part) {
-    constexpr float kParts[] = {18.0f, 28.0f, 18.0f};
-    const float right = shapeAt(1.0, 0.0).x;
-    const float x = right - (axis == 0 ? 148.0f : 64.0f) + (part > 0 ? 18.0f : 0.0f) + (part > 1 ? 28.0f : 0.0f);
-    return {x + kParts[part] * 0.5f, 486.0f};
+Point shapeGrid(int axis) {
+    return detail::gridSizeNumber(shapeAt(1.0, 0.0).x - detail::kGridSizeW, 477.0f, axis).center();
 }
 // A Curve card's full-size editor's button, in its title row; its Points (0), Steps (1) and Snap (2), under its clock
 // list; a place in its plot, where another source's display is; and an entry of its shape's context menu.
@@ -1799,8 +1796,8 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     view.undo();
 
     // The full-size shape editor (from a Curve source's card) spans the inspector, which it hides: no
-    // operator tab or knob where they were. Its grid, 8 x 8 to begin with: a step up across is 12 lines, and Ctrl snaps a
-    // point to them.
+    // operator tab or knob where they were. Its grid, 8 x 8 to begin with: dragged up 12 px across is 12 lines, 12 px
+    // down up and down 6, and Ctrl snaps a point to them.
     model.set(paramIndex(0, SourceParam::Type), static_cast<double>(SourceType::Curve));
     view.poll();
     click(view, expandButton(0));
@@ -1809,10 +1806,21 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     check(model.value(paramIndex(0, OpParam::Phase)) == fineBefore && model.value(shapeCountIndex(0)) == 2.0,
           "the LFO shape editor hides the inspector");
     const bool eight = model.layout().shapeGridX == 8 && model.layout().shapeGridY == 8;
-    click(view, shapeGrid(0, 2));
-    click(view, shapeGrid(1, 0));
-    check(eight && model.layout().shapeGridX == 12 && model.layout().shapeGridY == 6,
-          "the grid starts 8 x 8, and its buttons step its lines");
+    click(view, shapeGrid(0)); // a click changes nothing
+    click(view, shapeGrid(1));
+    const bool clicked = model.layout().shapeGridX == 8 && model.layout().shapeGridY == 8;
+    // Far past either end it holds the most and the fewest, and comes back from there as far as the mouse does.
+    view.mouseDown(shapeGrid(0), {});
+    view.mouseMove({shapeGrid(0).x, shapeGrid(0).y - 200.0f}, {});
+    const bool most = model.layout().shapeGridX == 32;
+    view.mouseMove({shapeGrid(0).x, shapeGrid(0).y + 200.0f}, {});
+    const bool fewest = model.layout().shapeGridX == 2;
+    const bool upDown = view.cursor() == CursorKind::Vertical;
+    view.mouseMove({shapeGrid(0).x, shapeGrid(0).y - 12.0f}, {});
+    view.mouseUp({shapeGrid(0).x, shapeGrid(0).y - 12.0f}, {});
+    drag(view, shapeGrid(1), {shapeGrid(1).x, shapeGrid(1).y + 12.0f});
+    check(eight && clicked && most && fewest && upDown && model.layout().shapeGridX == 12 && model.layout().shapeGridY == 6,
+          "the grid starts 8 x 8, and its numbers dragged up and down step its lines");
     view.mouseDown(shapeAt(0.5, 1.0), {});
     view.mouseMove(shapeAt(0.3, 0.6), {false, true});
     view.mouseUp(shapeAt(0.3, 0.6), {false, true});
@@ -4677,7 +4685,7 @@ void testShapers(const std::filesystem::path &dir, Renderer &renderer) {
     {
         // The big editor has the SYM switch too, left of its Points | Steps; on, the curve's left half takes no
         // clicks: a double-click there adds no point, an Alt+click draws no step. Undone, SYM goes off again.
-        const Point sym{detail::kRouting.x + 366.0f, detail::kRouting.y + detail::kRouting.h - 18.0f};
+        const Point sym{detail::kRouting.x + 460.0f, detail::kRouting.y + detail::kRouting.h - 18.0f};
         const int count = shaperCurveCountIndex(shaper);
         const double before = model.value(count);
         click(view, sym);
@@ -6682,7 +6690,7 @@ void testShapeCopyPaste(const std::filesystem::path &dir, Renderer &renderer) {
 // A Curve source's card, as wide as every other, edits its shape in place, the panels above staying in use: points added
 // and dragged in its plot as in the full-size editor, its shape's context menu inverting, reversing, shifting, resetting
 // and copying it, Points | Steps and Snap (under its clock list) picking how a click works and whether points snap, and
-// the steppers its Snap's arrow opens setting the grid, in every Curve card alike; its full-size button
+// the size its Snap's arrow opens setting the grid, in every Curve card alike; its full-size button
 // opens the shape over the panels, greying the card's editor out until it closes.
 void testCurveCard(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
@@ -6771,11 +6779,11 @@ void testCurveCard(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove(empty, {});
     check(inverted && reversed && right && left && reset && undone && renderer.save(view, dir / "10e-lfo-card-tools.png"),
           "a Curve's shape's menu inverts, reverses, shifts and resets it, each one undo step");
-    // The arrow after Snap opens the popup of the grid's steppers: they and the wheel over a count step an axis and
-    // leave it open, a click around it (over the plot, where it adds and picks nothing) or Escape closes it, and it leaves Snap
+    // The arrow after Snap opens the popup with the grid's size: its numbers dragged, or the wheel over one, step an
+    // axis and leave it open, a click around it (over the plot, where it adds and picks nothing) or Escape closes it, and it leaves Snap
     // and the shape alone.
     const Rect gridMenu = detail::lfoGridMenu(detail::lfoCardPlot(0));
-    auto gridPart = [&](int axis, int part) { return detail::lfoGridMenuButton(gridMenu, axis, part).center(); };
+    auto gridNumber = [&](int axis) { return detail::lfoGridMenuNumber(gridMenu, axis).center(); };
     model.layout().shapeGridX = model.layout().shapeGridY = 8;
     std::vector<double> valuesWas(kParamCount);
     for (int i = 0; i < kParamCount; ++i)
@@ -6784,15 +6792,15 @@ void testCurveCard(const std::filesystem::path &dir, Renderer &renderer) {
                                  renderer.pixel({gridMenu.right() - 4.0f, gridMenu.y + 6.0f}));
     click(view, detail::lfoGridArrow(0).center());
     const bool gridOpened = view.popupOpen();
-    doubleClick(view, gridPart(0, 2)); // 12 across, then 16 by a quick second click
-    click(view, gridPart(1, 0)); // 6 up and down
+    drag(view, gridNumber(0), {gridNumber(0).x, gridNumber(0).y - 21.0f}); // two sizes up, over the row above
+    drag(view, gridNumber(1), {gridNumber(1).x, gridNumber(1).y + 11.0f}); // one down
     bool gridPicked = model.layout().shapeGridX == 16 && model.layout().shapeGridY == 6 && view.popupOpen();
-    view.wheel(gridPart(0, 1), 1.0f, {});
-    view.wheel(gridPart(1, 1), -1.0f, {});
+    view.wheel(gridNumber(0), 1.0f, {});
+    view.wheel(gridNumber(1), -1.0f, {});
     gridPicked = gridPicked && model.layout().shapeGridX == 24 && model.layout().shapeGridY == 4 && view.popupOpen();
-    view.wheel(gridPart(1, 1), -5.0f, {}); // held at the fewest
+    view.wheel(gridNumber(1), -5.0f, {}); // held at the fewest
     gridPicked = gridPicked && model.layout().shapeGridY == 2;
-    view.mouseMove(gridPart(0, 2), {});
+    view.mouseMove(gridNumber(0), {});
     const bool gridShot = renderer.save(view, dir / "10e2-lfo-card-grid.png");
     const bool gridDrawn = renderer.pixel({gridMenu.right() - 4.0f, gridMenu.y + 6.0f}) != gridClosed;
     click(view, {gridMenu.center().x, gridMenu.bottom() + 12.0f});
@@ -6810,8 +6818,8 @@ void testCurveCard(const std::filesystem::path &dir, Renderer &renderer) {
                 gridPicked, gridDrawn, gridShut, gridEscaped, gridAround, untouched);
     check(gridOpened && gridPicked && gridShot && gridDrawn && gridShut && gridEscaped && gridAround &&
               untouched && !model.layout().shapeSnap,
-          "the arrow after a Curve card's Snap opens the grid's steppers, clicked and scrolled for both axes, and a click "
-          "around them closes them (read off the rendered pixels)");
+          "the arrow after a Curve card's Snap opens the grid's size, dragged and scrolled for both axes, and a click "
+          "around it closes it (read off the rendered pixels)");
     model.layout().shapeGridX = 16;
     model.layout().shapeGridY = 8;
 
@@ -11177,12 +11185,12 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
     const bool raised = model.value(low) == std::round(lowFrom) + 10.0;
     view.doubleClick(stripCurveAt(0.5, 0.6), {});
     const bool pointAdded = model.value(paramIndex(NoteParam::Curve)) == 4.0;
-    // Steps, under the plot left of the grid's controls, has a plain click draw a step here too; Points goes back.
-    click(view, {514.0f + kStripDx, 486.0f});
+    // Steps, under the plot left of the grid's size, has a plain click draw a step here too; Points goes back.
+    click(view, {608.0f + kStripDx, 486.0f});
     click(view, stripCurveAt(0.2, -0.5));
     const bool stepped = model.layout().shapeSteps && model.value(paramIndex(NoteParam::Curve)) > 4.0;
     view.undo();
-    click(view, {446.0f + kStripDx, 486.0f});
+    click(view, {540.0f + kStripDx, 486.0f});
     click(view, stripCurveAt(0.2, -0.5));
     const bool modes = stepped && !model.layout().shapeSteps && model.value(paramIndex(NoteParam::Curve)) == 4.0;
     model.live.notePitch = 72.0f;
@@ -18536,13 +18544,13 @@ void run(const std::filesystem::path &dir, float scale) {
     view.mouseMove(clipAt(0.3, -0.5), {});
     check(renderer.save(view, dir / "8c-clip-curve.png"), "render the shaper's big curve editor");
     {
-        // Under its plot, left of the grid's controls, how to edit it, in two lines where one doesn't fit, clear of
-        // GRID: the strip before that label (x 614 to 622, the hint ending at 612) as bare as with a point's readout,
+        // Under its plot, left of the grid's size, how to edit it, in two lines where one doesn't fit, clear of
+        // GRID: the strip before that label (x 708 to 716, the hint ending at 706) as bare as with a point's readout,
         // which is short (read off the rendered pixels).
         auto strip = [&] {
             std::vector<uint32_t> pixels;
             for (float y = 470.0f; y <= 498.0f; y += 1.0f)
-                for (float x = 614.0f; x <= 622.0f; x += 1.0f)
+                for (float x = 708.0f; x <= 716.0f; x += 1.0f)
                     pixels.push_back(renderer.pixel({x, y}));
             return pixels;
         };

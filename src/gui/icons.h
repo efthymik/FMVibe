@@ -117,8 +117,6 @@ void expandIcon(Canvas &c, Point center, Color color);
 void pointsIcon(Canvas &c, Point center, Color color);
 void stepsIcon(Canvas &c, Point center, Color color);
 void gridIcon(Canvas &c, Point center, Color color);
-// A double-headed arrow across (axis 0) or up and down (1), by the grid's steppers.
-void axisIcon(Canvas &c, Point center, int axis, Color color);
 // An arrow to the right: what a source modulates, before how many there are on its card.
 void targetsIcon(Canvas &c, Point center, Color color);
 void filterIcon(Canvas &c, Rect r, FilterType type, Color color);

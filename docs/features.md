@@ -2007,9 +2007,9 @@ what it started goes on.
     panels above stay in use: the inspector's knobs, the routes and the other views can be turned and switched as the
     shape changes, and every Curve card on show can be edited alike. Its plot, 229 × 73 px, is where another source's
     display is; Points | Steps and Snap, as their icons alone (named in their tooltips), are under its clock list, left
-    of its Unipolar and sync switches. The arrow after Snap opens a popup over the plot's top with the grid's
-    steppers, one for the columns (2 to 32) and one for the rows (2 to 16); the wheel over a count steps it too, and the
-    popup stays open until a click elsewhere or Escape. Every edit applies as it is made, so there is no done button. In its title row, left of its power switch, is the full-size
+    of its Unipolar and sync switches. The arrow after Snap opens a popup over the plot's top with the grid's size
+    (**8 × 8**, its columns and rows), which works as the full-size editor's below and stays open until a click
+    elsewhere or Escape. Every edit applies as it is made, so there is no done button. In its title row, left of its power switch, is the full-size
     button (two arrows pointing apart).
     The full-size button opens the shape in a panel as wide as the routing panel,
     in the middle of the panels' row over the routing panel and the inspector, which it hides while it is open, the card's own editor greyed out under it (it takes no
@@ -2088,8 +2088,8 @@ what it started goes on.
     hold 64 points, so every column can hold a step even on the finest grid, 32 across; the note source's curve
     and velocity's hold 16. The small dots halfway along each segment bend it (a jump has none): drag them up or down,
     double-click to straighten. **GRID**, under the
-    editor, sets how many lines run across (2–32, thirds included) and up and down (2–16), 8 and 8 to begin with, with its − and +
-    buttons or the mouse wheel; hold Ctrl to snap points to them. The grid belongs to the editor: it is saved with
+    editor, sets how many lines run across (2–32, thirds included) and up and down (2–16), reading **8 × 8** to begin with: drag a
+    number up or down (a size every 10 px) or turn the mouse wheel over it; hold Ctrl to snap points to them. The grid belongs to the editor: it is saved with
     the project, and presets leave it alone (so do Points | Steps and Snap). The first point always sits at the start of the cycle. A shaper
     effect's Custom curve opens the same editor from the edit button (a pencil) beside its card's curve list, in a panel in the middle of the
     effects' (the inspector stays hidden), its plot closer to square, with input across and output up; its first

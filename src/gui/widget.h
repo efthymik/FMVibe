@@ -169,9 +169,9 @@ enum class WidgetKind {
                   // editor, or closes it
     ShapeDone,    // closes the shape editor
     ShapeReset,   // a = shape: back to the shape it starts with
-    ShapeGrid,    // a = axis (0 across, 1 up and down), b = -1 or 1 steps the grid, 0 is its count (wheel)
-    ShapeGridArrow, // a = lfo: after its card's Snap, opens the popup of the grid's steppers
-    ShapeGridMenu, // a = 1 on that popup, which holds ShapeGrid's, 0 around it (a click there closes it)
+    ShapeGrid,    // a = axis (0 across, 1 up and down): the grid's columns or rows, dragged up and down (or the wheel)
+    ShapeGridArrow, // a = lfo: after its card's Snap, opens the popup with the grid's size
+    ShapeGridMenu, // a = 1 on that popup, which holds the two ShapeGrids, 0 around it (a click there closes it)
     ShapeExpand,  // a = lfo: opens its shape in the full-size editor, over the panels
     ShapeBack,    // a = lfo: its card's plot, dimmed while the full-size editor has the shape: closes the editor
     ShapeMode,    // a = lfo, b = 0 Points, 1 Steps (what a click on its shape does), 2 Snap (to the grid)

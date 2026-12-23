@@ -1058,24 +1058,24 @@ inline Rect lfoModeButton(float card, int mode) {
     const Rect row = curveSyncButton(card);
     return {lfoClockButton(card).x + mode * 19.0f + (mode == 2 ? 4.0f : 0.0f), row.y, 19.0f, row.h};
 }
-// The arrow after Snap, in one pill with it, and the popup of the grid's steppers it opens over the plot's top
-// (`plot`, a lfoCardPlot(), so kept within the cards' row where the card is partly scrolled out of it): for each axis,
-// across (0) then up and down (1), its icon, then -, its count and + (`part` 0 to 2).
+// The grid's size, "8 x 8", its columns' (axis 0) and then its rows' number, each dragged up and down: they start at `x`,
+// in a row at `y`.
+constexpr float kGridNumberW = 22.0f, kGridTimesW = 10.0f, kGridSizeW = 2.0f * kGridNumberW + kGridTimesW;
+inline Rect gridSizeNumber(float x, float y, int axis) {
+    return {x + axis * (kGridNumberW + kGridTimesW), y, kGridNumberW, 18.0f};
+}
+// The arrow after Snap, in one pill with it, and the popup with the grid's size it opens under it, over the plot's top
+// (`plot`, a lfoCardPlot(), so kept within the cards' row where the card is partly scrolled out of it).
 inline Rect lfoGridArrow(float card) {
     const Rect snap = lfoModeButton(card, 2);
     return {snap.right(), snap.y, 11.0f, snap.h};
 }
 inline Rect lfoGridMenu(Rect plot) {
-    constexpr float kW = 158.0f;
+    constexpr float kW = kGridSizeW + 12.0f;
     const Rect row = sourceCardClip();
-    return {std::clamp(plot.x + 16.0f, row.x, row.right() - kW), plot.y - 10.0f, kW, 26.0f};
+    return {std::clamp(plot.x + 26.0f, row.x, row.right() - kW), plot.y - 10.0f, kW, 26.0f};
 }
-inline Point lfoGridMenuIcon(Rect menu, int axis) { return {menu.x + 13.0f + axis * 77.0f, menu.center().y}; }
-inline Rect lfoGridMenuButton(Rect menu, int axis, int part) {
-    const Point icon = lfoGridMenuIcon(menu, axis);
-    constexpr float kX[] = {10.0f, 26.0f, 46.0f}, kW[] = {16.0f, 20.0f, 16.0f};
-    return {icon.x + kX[part], icon.y - 8.0f, kW[part], 16.0f};
-}
+inline Rect lfoGridMenuNumber(Rect menu, int axis) { return gridSizeNumber(menu.x + 6.0f, menu.y + 4.0f, axis); }
 
 // ADD EFFECT at the top left, and the list it opens under it: one row per type,
 // then how many places are left.

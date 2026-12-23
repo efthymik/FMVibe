@@ -7819,7 +7819,7 @@ void View::doubleClick(Point p, Modifiers mods) {
         // Windows turns a quick second click into a double-click instead of a press:
         // play it as a press so fast repeated notes, octave steps, undos, a list's arrows' steps, a stepper's - and +
         // and steps aren't dropped (and the panels' own: the FX view's switches, nodes and +s, the shape editors' grid
-        // steppers and tools).
+        // and tools).
         mouseDown(p, mods);
         return;
     }
@@ -7947,7 +7947,7 @@ void View::wheel(Point p, float steps, Modifiers mods) {
         }))
         return; // the panels' own (the SEQ view's, a route's label's mode, the Fixed switch)
     // Over a pill's list, its depth bars take the wheel and elsewhere it scrolls the rows, a row a notch, when they are
-    // more than it shows: nothing under the list scrolls. The grid's steppers take it in their popup too.
+    // more than it shows: nothing under the list scrolls. The grid's numbers take it in their popup too.
     if (hit && (hit->popup || hit->kind == Kind::ModPill) && hit->kind != Kind::SlotBar &&
         hit->kind != Kind::ValueText && hit->kind != Kind::ShapeGrid) {
         if (hit->popup && modList_ && steps != 0.0f)

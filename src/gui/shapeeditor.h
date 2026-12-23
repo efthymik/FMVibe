@@ -110,7 +110,7 @@ public:
     // Flips a shaper's Symmetric switch (`param`: an effect's or a voice shaper's), as a click on it does.
     void switchSymmetric(int param);
     // The next grid the shape editor offers along `axis`, `steps` away.
-    void stepShapeGrid(int axis, int steps);
+    void stepShapeGrid(int axis, int steps); // through the sizes it offers, stopping at either end
     // Whether a click on `w` draws a step rather than working with points (Shift doing the other).
     bool drawsStep(const Widget &w, Modifiers mods) const;
     // Onto a PointCache key: a drawn shape's point count (its param `base`) and its points, as many as it has.
@@ -133,7 +133,7 @@ public:
 
     void forgetScoped() override;
     void widgets(std::vector<Widget> &list) const override; // a full-size editor's, while one is open
-    // A Curve's clock list, open under its title row's button; the popup of the grid's steppers, open on a Curve's card.
+    // A Curve's clock list, open under its title row's button; the popup with the grid's size, open on a Curve's card.
     void popups(std::vector<Widget> &list) const override;
     void closePopups() override { gridMenu_ = -1; }
     bool step() override; // that menu closing once its card is gone from view
@@ -169,7 +169,7 @@ private:
     // an LFO's card).
     bool shapeSteps(int shape) const;
     bool shapeSnaps(int shape, bool ctrl) const;
-    // The big editor's Points | Steps and Snap: left of its grid's controls under the plot, or in a shaper effect's
+    // The big editor's Points | Steps and Snap: left of its grid's size under the plot, or in a shaper effect's
     // narrower editor in its title row.
     Rect shapeModeButton(int mode) const;
     void applyShapeTool(int lfo, ShapeTool tool);
@@ -237,7 +237,7 @@ private:
     Rect shapeReset() const;
     Rect partialRandom() const; // the partial editor's dice, left of its reset button
     Rect partialOvertonesKnob() const; // its Overtones knob, after the partial counts
-    Rect shapeGridButton(int axis, int part) const;
+    Rect shapeGridNumber(int axis) const; // the grid's columns (axis 0) and rows, under the big editor's right end
     Point shapeAt(double x, double y) const { return shapeAt(-1, x, y); }
     Point shapeAt(int shape, double x, double y) const;
     double shapeXAt(int shape, Point p) const;
@@ -304,7 +304,8 @@ private:
     // The editor's grid; `zero` is where the zero line goes, and a centered grid stresses its middle line.
     void paintShapeGrid(Canvas &c, Rect area, double zero, bool centered);
     void paintShapeGridControls(Canvas &c);
-    // The popup of the grid's steppers, open on the card of Curve gridMenu_ (-1: closed): where it shows, or nothing once
+    void setShapeGrid(int axis, int lines); // told to the plugin only when it changes
+    // The popup with the grid's size, open on the card of Curve gridMenu_ (-1: closed): where it shows, or nothing once
     // the card is folded, scrolled away or covered, or its shape is in the full-size editor.
     int gridMenu_ = -1;
     std::optional<Rect> gridMenuRect() const;
@@ -323,6 +324,7 @@ private:
         Partials,
         Loop, // a Curve's loop on its strip: loopGrab what it took, loopFrom the column pressed, loopWas the loop then,
               // loopFree whether Shift or Ctrl is held now (off the columns)
+        Grid, // the grid's columns or rows, from startValue of them, a size every 10 px up
     };
     struct Drag {
         DragKind kind = DragKind::None;

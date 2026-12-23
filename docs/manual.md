@@ -781,7 +781,7 @@ You edit the shape directly in the card. The **full size** button in the title r
 the large editor is open, the card's shape is dimmed; click it to close the editor.
 
 **Points | Steps** and **Snap** are under the clock mode list. The arrow beside Snap opens the
-steppers for the grid's columns and rows.
+grid's size (columns × rows): drag a number up or down to change it.
 
 Right-click the shape to change all of it:
 
@@ -996,8 +996,8 @@ Velocity curves.
 
 **Grid and snapping**
 
-- **GRID** sets the number of vertical (2–32) and horizontal (2–16) grid lines (8 of each by default) with its − and +
-  buttons or the wheel.
+- **GRID** sets the number of vertical (2–32) and horizontal (2–16) grid lines (8 × 8 by default). Drag a number up
+  or down, or turn the wheel over it.
 - Hold **Ctrl** to snap points and steps to the grid. With **Snap** on, they snap without Ctrl, and Ctrl frees them.
 - Points | Steps, Snap and the grid apply to every shape editor.
 

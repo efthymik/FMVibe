@@ -14,6 +14,7 @@
 #include <iterator>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -133,21 +134,17 @@ Rect ShapeEditor::partialOvertonesKnob() const { // a compact knob drawn small, 
     return {count.right() + 12.0f, count.center().y - 16.0f, 92.0f, 32.0f};
 }
 
-// The grid's controls, under the editor's right end: per axis a step down (part 0), the count and a step up.
-Rect ShapeEditor::shapeGridButton(int axis, int part) const {
-    constexpr float kParts[] = {18.0f, 28.0f, 18.0f};
+Rect ShapeEditor::shapeGridNumber(int axis) const {
     const Rect area = shapeArea();
-    const float group = area.right() - (axis == 0 ? 148.0f : 64.0f);
-    const float x = group + (part > 0 ? kParts[0] : 0.0f) + (part > 1 ? kParts[1] : 0.0f);
-    return {x, area.bottom() + 9.0f, kParts[part], 18.0f};
+    return gridSizeNumber(area.right() - kGridSizeW, area.bottom() + 9.0f, axis);
 }
 
-// The big editor's Points | Steps and Snap, left of the grid's controls and their label; in a shaper effect's
+// The big editor's Points | Steps and Snap, left of the grid's size and its label; in a shaper effect's
 // narrower editor, in its title row left of the reset button.
 Rect ShapeEditor::shapeModeButton(int mode) const {
     const bool title = isClipCurve(shapeEditing());
-    const float right = title ? shapeReset().x - 8.0f : shapeGridButton(0, 0).x - 60.0f;
-    const Rect snap{right - 64.0f, title ? shapeReset().y + 2.0f : shapeGridButton(0, 0).y, 64.0f, 18.0f};
+    const float right = title ? shapeReset().x - 8.0f : shapeGridNumber(0).x - 60.0f;
+    const Rect snap{right - 64.0f, title ? shapeReset().y + 2.0f : shapeGridNumber(0).y, 64.0f, 18.0f};
     return mode == 2 ? snap : Rect{snap.x - 8.0f - (2 - mode) * 68.0f, snap.y, 68.0f, snap.h};
 }
 
@@ -666,21 +663,28 @@ void ShapeEditor::resetShape(int shape) {
     editMany(changes);
 }
 
-void ShapeEditor::stepShapeGrid(int axis, int steps) {
+// The size `steps` on from `lines` among those an axis offers, held at either end.
+static int gridStepped(int axis, int lines, int steps) {
+    const std::span<const int> offered = axis == 0 ? std::span<const int>(kShapeGridsX) : std::span<const int>(kShapeGridsY);
+    const int last = static_cast<int>(offered.size()) - 1;
+    int at = 0;
+    while (at < last && offered[at] < lines)
+        ++at;
+    return offered[std::clamp(at + steps, 0, last)];
+}
+
+void ShapeEditor::setShapeGrid(int axis, int lines) {
     UiLayout &layout = controller().layout();
-    int &lines = axis == 0 ? layout.shapeGridX : layout.shapeGridY;
-    auto step = [&](const auto &offered) {
-        const int count = static_cast<int>(std::size(offered));
-        int at = 0;
-        while (at + 1 < count && offered[at] < lines)
-            ++at;
-        lines = offered[std::clamp(at + steps, 0, count - 1)];
-    };
-    if (axis == 0)
-        step(kShapeGridsX);
-    else
-        step(kShapeGridsY);
+    int &now = axis == 0 ? layout.shapeGridX : layout.shapeGridY;
+    if (now == lines)
+        return;
+    now = lines;
     controller().layoutChanged();
+}
+
+void ShapeEditor::stepShapeGrid(int axis, int steps) {
+    const UiLayout &layout = controller().layout();
+    setShapeGrid(axis, gridStepped(axis, axis == 0 ? layout.shapeGridX : layout.shapeGridY, steps));
 }
 
 std::vector<ShapeEditor::DrawnPoint> ShapeEditor::drawnPoints(int shape) const {
@@ -1260,10 +1264,10 @@ void ShapeEditor::paintClipCurveEditor(Canvas &c, int shape) {
     plotLine(c, points.data(), points.size(), fx, 2.0f);
     paintMirroredPoints(c, shape, 4.0f);
 
-    // The point under the mouse in numbers, or how to edit, under the plot left of the grid's controls.
+    // The point under the mouse in numbers, or how to edit, under the plot left of the grid's size.
     const Widget *focus = focused(DragKind::ShapePoint);
-    // (A voice shaper's editor has its switches there too, left of the grid's controls and their label.)
-    const float end = isClipCurve(shape) ? shapeGridButton(0, 0).x - 48.0f : shapeSymButton().x;
+    // (A voice shaper's editor has its switches there too, left of the grid's size and its label.)
+    const float end = isClipCurve(shape) ? shapeGridNumber(0).x - 48.0f : shapeSymButton().x;
     const Rect below{r.x, r.bottom() + 10.0f, end - 12.0f - r.x, 16.0f};
     if (focus && focus->kind == Kind::ShapePoint && focus->a == shape) {
         const std::string in = number("%+.2f", 2.0 * shapePointX(shape, focus->b) - 1.0);
@@ -1337,7 +1341,7 @@ void ShapeEditor::paintNoteCurveEditor(Canvas &c) {
     const double across = high == low ? (pitch >= low ? 1.0 : 0.0) : std::clamp((pitch - low) / (high - low), 0.0, 1.0);
     paintSourceCurve(c, shape, Curve::NoteEditor, r, color, host_.telemetry().voices > 0 ? across : -1.0);
 
-    // The point under the mouse in numbers, or how to edit, under the plot left of the grid's controls.
+    // The point under the mouse in numbers, or how to edit, under the plot left of the grid's size.
     const Widget *focus = focused(DragKind::ShapePoint);
     const Rect below = shapeBelow();
     if (focus && focus->kind == Kind::ShapePoint && focus->a == shape) {
@@ -1375,7 +1379,7 @@ void ShapeEditor::paintVelocityCurveEditor(Canvas &c) {
                      host_.telemetry().voices > 0 ? std::clamp(static_cast<double>(host_.telemetry().noteVelocity), 0.0, 1.0)
                                                   : -1.0);
 
-    // The point under the mouse in numbers, or how to edit, under the plot left of the grid's controls.
+    // The point under the mouse in numbers, or how to edit, under the plot left of the grid's size.
     const Widget *focus = focused(DragKind::ShapePoint);
     const Rect below = shapeBelow();
     if (focus && focus->kind == Kind::ShapePoint && focus->a == shape) {
@@ -1512,12 +1516,16 @@ void ShapeEditor::paintShapeGrid(Canvas &c, Rect r, double zero, bool centered) 
     }
 }
 
-// "GRID - 16 + x - 8 +" under the editor's right end; the buttons and counts are widgets.
+// The times sign between the grid's two numbers, `columns` the first.
+static void paintGridTimes(Canvas &c, Rect columns) {
+    c.text({columns.right(), columns.y, kGridTimesW, columns.h}, "\xC3\x97", kTextBody, kFaint);
+}
+
+// "GRID 16 x 8" under the editor's right end; the numbers are widgets.
 void ShapeEditor::paintShapeGridControls(Canvas &c) {
-    const Rect first = shapeGridButton(0, 0);
+    const Rect first = shapeGridNumber(0);
     c.text({first.x - 48.0f, first.y, 42.0f, first.h}, tr(Str::HeadingGrid), kTextLabel, kFaint, Align::Right, true);
-    const Rect across = shapeGridButton(0, 2), upDown = shapeGridButton(1, 0);
-    c.text({across.right(), across.y, upDown.x - across.right(), across.h}, "\xC3\x97", kTextBody, kFaint);
+    paintGridTimes(c, first);
 }
 
 // Transfer curve: input level across, output up, with the drive, output and mix applied (the Stack curve as many
@@ -1696,8 +1704,7 @@ void ShapeEditor::widgets(std::vector<Widget> &list) const {
         add(Kind::ShapeDone, shapeDone());
         add(Kind::ShapeReset, shapeReset(), -1, editing);
         for (int axis = 0; axis < 2; ++axis)
-            for (int part = 0; part < 3; ++part)
-                add(Kind::ShapeGrid, shapeGridButton(axis, part), -1, axis, part - 1);
+            add(Kind::ShapeGrid, shapeGridNumber(axis), -1, axis);
         add(Kind::ShapeArea, shapeArea().inset(-8.0f), -1, editing);
         if (curveShape(editing) || isOpEnvCurve(editing)) {
             // The title row, a Curve's and an envelope's alike: the mode list, opening under this button (see popups();
@@ -1909,15 +1916,14 @@ bool ShapeEditor::step() {
 }
 
 void ShapeEditor::popups(std::vector<Widget> &list) const {
-    // The grid's steppers, over the card, as the full-size editor's: a click around them closes the popup.
+    // The grid's size, over the card, as the full-size editor has it: a click around it closes the popup.
     if (const std::optional<Rect> menu = gridMenuRect()) {
         const WidgetAdder add{list};
         const size_t from = list.size();
         add(Kind::ShapeGridMenu, {0.0f, 0.0f, View::kWidth, host_.height()}, -1, 0);
         add(Kind::ShapeGridMenu, *menu, -1, 1);
         for (int axis = 0; axis < 2; ++axis)
-            for (int part = 0; part < 3; ++part)
-                add(Kind::ShapeGrid, lfoGridMenuButton(*menu, axis, part), -1, axis, part - 1);
+            add(Kind::ShapeGrid, lfoGridMenuNumber(*menu, axis), -1, axis);
         for (size_t i = from; i < list.size(); ++i)
             list[i].popup = true;
     }
@@ -1945,7 +1951,7 @@ void ShapeEditor::cardWidgets(std::vector<Widget> &list, int lfo, float card) co
     auto merge = [&list](size_t from) { mergeButtons(list, from); };
     const int s = lfo;
     // Its shape in the card: the title row's full-size button, Points | Steps, then Snap with the arrow opening the popup
-    // of the grid's steppers, in its switches' row (a Curve's; an LFO holding the retired Custom shape has its clock list
+    // with the grid's size, in its switches' row (a Curve's; an LFO holding the retired Custom shape has its clock list
     // there), and the plot with its points; greyed out, taking no input and without its points, while the full-size editor has the shape, but
     // for a click on the plot, which closes it.
     const bool elsewhere = shapeEditing() == s;
@@ -2027,12 +2033,8 @@ bool ShapeEditor::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         break;
     case Kind::ShapeGrid: {
         const UiLayout &layout = controller().layout();
-        if (w.b == 0) { // the count
-            c.text(w.rect, std::to_string(w.a == 0 ? layout.shapeGridX : layout.shapeGridY), kTextBody,
-                   hovered || w.popup ? kText : kDim, Align::Center, true); // in the card's popup
-            break;
-        }
-        paintPlusMinus(c, w.rect.center(), w.b > 0, paintStepFace(c, w.rect, hovered)); // a step's button
+        c.text(w.rect, std::to_string(w.a == 0 ? layout.shapeGridX : layout.shapeGridY), kTextBody,
+               hovered || w.popup ? kText : kDim, Align::Center, true);
         break;
     }
     case Kind::ShapeGridArrow: {
@@ -2044,8 +2046,7 @@ bool ShapeEditor::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::ShapeGridMenu:
         if (w.a == 1) {
             paintMenuPanel(c, w.rect);
-            for (int axis = 0; axis < 2; ++axis)
-                axisIcon(c, lfoGridMenuIcon(w.rect, axis), axis, kDim);
+            paintGridTimes(c, lfoGridMenuNumber(w.rect, 0));
         }
         break;
     case Kind::ShapeArea: // the box dragged across it, picking points; the rest is drawn with its editor or card
@@ -2113,7 +2114,7 @@ bool ShapeEditor::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     return true;
 }
 
-// Its buttons' and switches' tips, under them: the grid's steppers' (not its counts'), and none for its plots.
+// Its buttons' and switches' tips, under them: the grid's numbers' among them, and none for its plots.
 std::string ShapeEditor::tooltip(const Widget &w) const {
     switch (w.kind) {
     case Kind::ShapeReset:
@@ -2139,8 +2140,8 @@ std::string ShapeEditor::tooltip(const Widget &w) const {
     case Kind::ShapeGridArrow:
         return gridMenu_ == w.a ? std::string() : std::string(tr(Str::TipShapeGridMenu));
     case Kind::ShapeGrid:
-        // Not in a card's popup, where it would cover the grid being changed and the icons tell the axes.
-        return w.b != 0 && !w.popup ? tr(w.a == 0 ? Str::TipGridAcross : Str::TipGridUpDown) : std::string();
+        // Not in a card's popup, where it would cover the grid being changed.
+        return w.popup ? std::string() : std::string(tr(w.a == 0 ? Str::TipGridAcross : Str::TipGridUpDown));
     default:
         return {};
     }
@@ -2149,6 +2150,7 @@ std::string ShapeEditor::tooltip(const Widget &w) const {
 std::optional<CursorKind> ShapeEditor::cursor(const Widget &w) const {
     switch (w.kind) {
     case Kind::ShapeCurve:
+    case Kind::ShapeGrid:
         return CursorKind::Vertical;
     case Kind::ShapeArea:
     case Kind::ShapeGridMenu:
@@ -2165,7 +2167,6 @@ std::optional<CursorKind> ShapeEditor::cursor(const Widget &w) const {
     case Kind::PartialEdit:
     case Kind::ShapeDone:
     case Kind::ShapeReset:
-    case Kind::ShapeGrid:
     case Kind::ShapeGridArrow:
     case Kind::ShapeExpand:
     case Kind::ShapeBack:
@@ -2340,8 +2341,8 @@ bool ShapeEditor::press(const Widget &w, Point p, Modifiers mods) {
         resetShape(w.a);
         return true;
     case Kind::ShapeGrid:
-        if (w.b != 0)
-            stepShapeGrid(w.a, w.b);
+        startDrag(DragKind::Grid, w, p, false);
+        drag_.startValue = w.a == 0 ? layout.shapeGridX : layout.shapeGridY;
         return true;
     case Kind::ShapeGridArrow:
         gridMenu_ = w.a;
@@ -2385,10 +2386,9 @@ bool ShapeEditor::doubleClick(const Widget &w, Point p, Modifiers mods) {
     }
 }
 
-// The grid's steppers, clicked quickly again, step again, and so do the popup's; opening and closing it is a press too.
+// The grid's numbers, pressed quickly again, drag again; opening and closing its popup is a press too.
 bool ShapeEditor::doublePress(const Widget &w) const {
-    return (w.kind == Kind::ShapeGrid && w.b != 0) || w.kind == Kind::ShapeGridArrow ||
-           w.kind == Kind::ShapeGridMenu;
+    return w.kind == Kind::ShapeGrid || w.kind == Kind::ShapeGridArrow || w.kind == Kind::ShapeGridMenu;
 }
 
 void ShapeEditor::set(int index, double v) { // within its range, as the View sets a value dragged
@@ -2535,6 +2535,12 @@ void ShapeEditor::moveTo(Point p, bool ctrl) {
         set(w.param, drag_.startValue - (rise < 0.0 ? -1.0 : 1.0) * (drag_.start.y - p.y) / 100.0);
         break;
     }
+    case DragKind::Grid: {
+        constexpr float kGridStep = 10.0f; // px a size, as a stepper's drag has them
+        setShapeGrid(w.a, gridStepped(w.a, static_cast<int>(drag_.startValue),
+                                      static_cast<int>((drag_.start.y - p.y) / kGridStep)));
+        break;
+    }
     case DragKind::None:
         break;
     }
@@ -2571,6 +2577,7 @@ void ShapeEditor::release() {
     case DragKind::ShapeStep:
     case DragKind::ShapeBox:
     case DragKind::Loop:
+    case DragKind::Grid:
     case DragKind::None:
         break;
     }
@@ -2579,7 +2586,7 @@ void ShapeEditor::release() {
 
 bool ShapeEditor::dragsOnTouch(const Widget &w) const {
     return w.kind == Kind::ShapeArea || w.kind == Kind::ShapePoint || w.kind == Kind::ShapeCurve ||
-           w.kind == Kind::PartialArea || w.kind == Kind::ShapeLoop || drawsStep(w, {});
+           w.kind == Kind::PartialArea || w.kind == Kind::ShapeLoop || w.kind == Kind::ShapeGrid || drawsStep(w, {});
 }
 
 // A Curve's point's Set as Loop Start and Set as Loop End, where that end would stay on its side of the other; a
