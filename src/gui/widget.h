@@ -108,7 +108,7 @@ enum class WidgetKind {
     ModListScroll, // a pill's open list's scrollbar, as the MODS view's
     CascadeMenu, // a = 1 on a level of the open cascading menu (b = the level), 0 around it (a click closes it)
     CascadeItem,  // a = level, b = entry: an entry of the open cascading menu
-    SourceMods,   // a = source: the button on its card that shows its modulations in the MODS view
+    SourceMods,   // a = source: how many modulations it has, in its card's title row: shows them in the MODS view
     ValueText,    // param, a = source, b = slot: a slot's depth in numbers; double-click types one
     EnvPoint,     // a = envelope (ops, then kOps + source), b = point
     KeyPoint,     // param, a = op, b = 0 the keyboard scaling's breakpoint (across), 1 and 2 its left and right depth
@@ -145,7 +145,6 @@ enum class WidgetKind {
     PeqBand,      // a = effect slot, b = band: a parametric EQ band's chip; a click picks the band its knobs set
     PeqBandOn,    // param = the band's On switch, a = effect slot, b = band: its chip's power symbol, which
                   // switches it on and off
-    LfoDisplay,   // a = lfo: click opens the shape editor of a freeform LFO
     ClipDisplay,  // a = effect slot: the edit button on a drawn curve's display, which opens the big editor
     ListButton,   // param = a choice (an LFO's shape, the shaper's curve, the reverb's algorithm): opens its list
     ListMenu,     // a = 1 on the open list, 0 around it (a click there closes it)
@@ -171,11 +170,10 @@ enum class WidgetKind {
     ShapeDone,    // closes the shape editor
     ShapeReset,   // a = shape: back to the shape it starts with
     ShapeGrid,    // a = axis (0 across, 1 up and down), b = -1 or 1 steps the grid, 0 is its count (wheel)
-    ShapeCollapse, // a = lfo: its widened card back to a normal one
+    ShapeGridArrow, // a = lfo: after its card's Snap, opens the popup of the grid's steppers
+    ShapeGridMenu, // a = 1 on that popup, which holds ShapeGrid's, 0 around it (a click there closes it)
     ShapeExpand,  // a = lfo: opens its shape in the full-size editor, over the panels
-    ShapeBack,    // a = lfo: its widened card's plot, dimmed while the full-size editor has the shape: closes the editor
-    ShapeWiden,   // a = lfo: a Custom LFO's normal card widened to have its shape, as a click on its display does
-    ShapeTool,    // a = lfo, b = ShapeTool: a button in its widened card that changes the whole shape
+    ShapeBack,    // a = lfo: its card's plot, dimmed while the full-size editor has the shape: closes the editor
     ShapeMode,    // a = lfo, b = 0 Points, 1 Steps (what a click on its shape does), 2 Snap (to the grid)
     ShapeLoop,    // a = a Curve's shape: the strip over its plot holding its loop's bar, dragged as the SEQ view's loop
     OpEnvEdit,    // a = op: its drawn envelope's pencil on its ENVELOPE tab, opening its full-size editor

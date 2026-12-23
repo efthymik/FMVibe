@@ -1319,18 +1319,11 @@ STR(TipEditPartials, "Edit partials") // a Custom wave's edit button, by the key
 STR(TipEditCurve, "Open curve editor") // a drawn shaper curve's edit button
 STR(TipClosePartials, "Close partial editor")
 STR(TipDone, "Done")
-STR(TipShapeCollapse, "Collapse")
 STR(TipShapeExpand, "Open large editor")
-STR(TipShapeWiden, "Edit shape") // a Custom LFO's normal card: widens it to edit its shape
-STR(TipShapeInvert, "Invert")
-STR(TipShapeReverse, "Reverse")
-STR(TipShapeShiftLeft, "Shift left")
-STR(TipShapeShiftRight, "Shift right")
-STR(TipShapeCopy, "Copy shape")
-STR(TipShapePaste, "Paste copied shape")
 STR(TipShapePoints, "Double click to add and move points")
 STR(TipShapeSteps, "Click to draw steps, Alt+click for points")
 STR(TipShapeSnap, "Snap to grid")
+STR(TipShapeGridMenu, "Grid size") // the arrow after a Curve card's Snap
 STR(TipGridAcross, "Horizontal grid (Ctrl to snap)")
 STR(TipGridUpDown, "Vertical grid (Ctrl to snap)")
 STR(TipFxRemove, "Remove effect")
@@ -1444,6 +1437,11 @@ STR(MenuDeletePoint, "Delete point")
 STR(MenuStraighten, "Straighten")
 STR(MenuCopyShape, "Copy Shape") // over any drawn shape
 STR(MenuPasteShape, "Paste Shape")
+STR(MenuInvertShape, "Invert") // over a Curve's shape: what changes the whole of it
+STR(MenuReverseShape, "Reverse")
+STR(MenuShiftShapeLeft, "Shift Left")
+STR(MenuShiftShapeRight, "Shift Right")
+STR(MenuResetShape, "Reset Shape")
 STR(MenuSetLoopStart, "Set as Loop Start") // a Curve's point: its loop starts there
 STR(MenuSetLoopEnd, "Set as Loop End")
 STR(MenuSwitchOff, "Switch off {1}")
@@ -1562,7 +1560,7 @@ STR(ModsHeadAux, "AUX")
 STR(ModsHeadCurve, "CURVE")
 STR(ModsAddAux, "+ Aux") // a row without an aux: opens the menu of auxes
 STR(ModsAddModulation, "+ Add modulation") // after the last row: adds an empty one
-STR(CardNoModulations, "No modulations") // a source card's button, while the source modulates nothing
+STR(CardNoModulations, "No modulations") // a source card's count's tooltip, while the source modulates nothing
 STR(ModsPickSource, "Source…") // an empty modulation's, until one is picked
 STR(ModsPickTarget, "Target…")
 STR(ModsCount, "{1} modulations")

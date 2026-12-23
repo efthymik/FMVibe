@@ -1209,26 +1209,25 @@ Point shapeGrid(int axis, int part) {
     const float x = right - (axis == 0 ? 148.0f : 64.0f) + (part > 0 ? 18.0f : 0.0f) + (part > 1 ? 28.0f : 0.0f);
     return {x + kParts[part] * 0.5f, 486.0f};
 }
-// A Custom LFO's display, a click on which widens its card to two card places. The widened card's title row buttons:
-// back to a normal card (0), the shape's reset (1) and the full-size editor (2), left to right the reset, back to a
-// normal card and the full-size editor; its shape tools, by
-// ShapeEditor::ShapeTool, where a normal card's display is, and under them Points (0), Steps (1) and Snap (2); its plot,
-// 264 x 102 from 281 px into the card, 44 under its top; and the grid's steppers under it, per axis (0 across) a
-// step down (part 0), the count and a step up.
-Point lfoDisplay(float card) {
-    return {cardX(card) + 138.0f, 688.0f};
-}
-Point wideButton(float card, int button) {
-    return detail::lfoCardButton(card, button).center();
-}
-Point lfoTool(float card, int tool) {
-    return detail::lfoToolButton(card, tool).center();
+// A Curve card's full-size editor's button, in its title row; its Points (0), Steps (1) and Snap (2), under its clock
+// list; a place in its plot, where another source's display is; and an entry of its shape's context menu.
+Point expandButton(float card) {
+    return detail::shapeExpandButton(card).center();
 }
 Point lfoMode(float card, int mode) {
     return detail::lfoModeButton(card, mode).center();
 }
 Point cardShapeAt(float card, double x, double y) {
-    return {cardX(card) + 281.0f + static_cast<float>(x) * 264.0f, 659.0f - static_cast<float>(y) * 44.88f};
+    const Rect plot = detail::lfoCardPlot(card);
+    return {plot.x + static_cast<float>(x) * plot.w, plot.center().y - static_cast<float>(y) * plot.h * 0.44f};
+}
+bool pickShapeEntry(View &view, Point at, Str entry) {
+    for (const MenuItem &item : view.contextMenu(at))
+        if (item.label == tr(entry)) {
+            view.menuCommand(item.command);
+            return true;
+        }
+    return false;
 }
 // A Random card's Smooth (0) and Chaos (1) knobs, beside its Rate, where a Curve card's Phase and Slew are.
 Point randomKnob(float card, int knob) {
@@ -1505,8 +1504,10 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     check(renderer.save(view, dir / "17a-random-sweep.png"), "render a running random LFO's own cycles, scrolling");
     // Four cycles wide and ending 0.7 into the newest, the line reaches back into the fifth newest cycle, and on to
     // the display's left edge (read off the rendered pixels: the line is bright, the display and zero line dark).
+    const Rect randomDisplay = detail::sourceDisplay(1.0f);
+    const float randomReach = 0.5f * randomDisplay.h - 8.0f; // from its middle to full level, 8 px in
     auto lineIn = [&](float x) {
-        for (float y = 666.0f; y <= 710.0f; y += 1.0f) {
+        for (float y = randomDisplay.y + 4.0f; y <= randomDisplay.bottom() - 4.0f; y += 1.0f) {
             const uint32_t color = renderer.pixel({x, y});
             if (std::max({color >> 16 & 255, color >> 8 & 255, color & 255}) > 150)
                 return true;
@@ -1519,7 +1520,7 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     // Between snapshots the line scrolls on at the LFO's rate; run past the end of the cycle before a snapshot brings
     // the next one, it waits there with the dot on the glide's end rather than jump back to the start of the same
     // cycle, and so it does when a snapshot's phase has wrapped round ahead of its glide.
-    const Point held{cardX(1) + 26.0f + plotW, 688.0f - 0.7f * 18.0f}; // the right end, at the glide's end
+    const Point held{cardX(1) + 26.0f + plotW, randomDisplay.center().y - 0.7f * randomReach}; // the right end, at the glide's end
     auto dotAt = [&](Point p) {
         const uint32_t color = renderer.pixel(p);
         return (color >> 16 & 255) > 190 && (color >> 8 & 255) > 190 && (color & 255) > 190;
@@ -1543,7 +1544,7 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     model.live.lfoTo[1] = -0.5f;
     view.poll();
     const bool heldShot = renderer.save(view, dir / "17a3-random-held.png");
-    const float heldY = 688.0f + 0.5f * 18.0f;
+    const float heldY = randomDisplay.center().y + 0.5f * randomReach;
     check(heldShot && dotAt({cardX(1) + 26.0f + plotW, heldY}) && lineIn(cardX(1) + 30.0f) &&
               lineIn(cardX(1) + 90.0f) && lineIn(cardX(1) + 200.0f),
           "a Random source at 0 Hz shows the value the newest voice holds, as a line across its display");
@@ -1551,7 +1552,7 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     view.poll();
     click(view, sourceRemove(1)); // the LFO alone again, for what follows
 
-    // A card lists no modulations: the button under its display counts them and shows them in the MODS view, where
+    // A card lists no modulations: the button after its name counts them and shows them in the MODS view, where
     // LFO 1's first row is the top one (its middle at y 154). There a row's number takes a typed depth, its depth
     // bar's menu has Edit depth and its dot bypasses it; back in ROUTING, the modulated knob's menu resumes it.
     for (int k = 0; k < 6; ++k) {
@@ -1559,7 +1560,23 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
         model.set(slotAmountIndex(0, k), 0.1 * (k + 1));
     }
     view.poll();
-    const Point modsButton{cardX(0) + 60.0f, 736.0f};
+    const Rect modsCount = detail::sourceModsButton(0, SourceType::Lfo, 1, 6);
+    const Point modsButton = modsCount.center();
+    // With some, the count has a button's face; without, only faint ink (read off the rendered pixels).
+    auto countFace = [&](const char *name) {
+        view.mouseMove({600.0f, 468.0f}, {});
+        renderer.save(view, dir / name);
+        return renderer.pixel({modsCount.x + 3.0f, modsCount.center().y}) != renderer.pixel({modsCount.right() + 4.0f, modsCount.center().y});
+    };
+    const bool faced = countFace("17b-card-mods-count.png");
+    for (int k = 0; k < 6; ++k)
+        model.set(slotTargetIndex(0, k), 0.0);
+    view.poll();
+    const bool bare = !countFace("17b-card-mods-none.png");
+    for (int k = 0; k < 6; ++k)
+        model.set(slotTargetIndex(0, k), slotTargetValue(paramIndex(k, OpParam::Phase)));
+    view.poll();
+    check(faced && bare, "a source card's title counts its modulations, faint and without a face while it has none");
     view.mouseMove(modsButton, {});
     const bool buttonShot = renderer.save(view, dir / "17b-card-mods-button.png");
     click(view, modsButton);
@@ -1781,13 +1798,12 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     check(model.value(paramIndex(0, OpParam::Wave)) == static_cast<double>(OpWave::Organ), "the list picks Organ");
     view.undo();
 
-    // The full-size shape editor (from a Curve source's widened card) spans the inspector, which it hides: no
+    // The full-size shape editor (from a Curve source's card) spans the inspector, which it hides: no
     // operator tab or knob where they were. Its grid, 8 x 8 to begin with: a step up across is 12 lines, and Ctrl snaps a
     // point to them.
     model.set(paramIndex(0, SourceParam::Type), static_cast<double>(SourceType::Curve));
     view.poll();
-    click(view, lfoDisplay(0));
-    click(view, wideButton(0, 2));
+    click(view, expandButton(0));
     const double fineBefore = model.value(paramIndex(0, OpParam::Phase));
     drag(view, kOpPhaseKnob, {kOpPhaseKnob.x, kOpPhaseKnob.y - 30.0f});
     check(model.value(paramIndex(0, OpParam::Phase)) == fineBefore && model.value(shapeCountIndex(0)) == 2.0,
@@ -1810,8 +1826,7 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     const bool reset = model.value(point) == 0.5 && model.value(shapeCountIndex(0)) == 2.0;
     view.undo();
     check(reset && std::abs(model.value(point) - 4.0 / 12.0) < 1e-9, "the reset button brings the first shape back, and undoes");
-    click(view, kShapeDone); // back into the widened card, and that back to its size
-    click(view, wideButton(0, 0));
+    click(view, kShapeDone); // back into the card
 
     // Taking an effect out is one step, its modulation included.
     click(view, kFxTab);
@@ -2545,9 +2560,9 @@ void testTouchPan(const std::filesystem::path &dir, Renderer &renderer) {
     check(sourcesPanned && firstShown() == sources[0],
           "two fingers pan the source cards, and the wheel turned sideways scrolls them");
     // One finger on a card's foot, under its display, pans them too.
-    view.touchDown({cardX(1) + 120.0f, 748.0f}, false, kSlop);
-    view.touchMove({cardX(0) + 120.0f, 748.0f});
-    view.touchUp({cardX(0) + 120.0f, 748.0f});
+    view.touchDown({cardX(1) + 120.0f, 754.0f}, false, kSlop);
+    view.touchMove({cardX(0) + 120.0f, 754.0f});
+    view.touchUp({cardX(0) + 120.0f, 754.0f});
     const bool onePanned = firstShown() == sources[1];
     view.wheelAcross({cardX(1) + 120.0f, 678.0f}, -2.5f);
     check(onePanned && firstShown() == sources[0], "one finger pans the source cards");
@@ -4700,8 +4715,7 @@ void testShapePick(const std::filesystem::path &dir, Renderer &renderer) {
     View view(model);
     model.set(paramIndex(2, SourceParam::Type), static_cast<double>(SourceType::Curve)); // the only card, the first
     view.poll();
-    click(view, lfoDisplay(0));
-    click(view, wideButton(0, 2));
+    click(view, expandButton(0));
     const double xs[] = {0.0, 0.2, 0.4, 0.6, 0.8}, ys[] = {-1.0, -0.5, 0.0, 0.5, -0.5};
     auto reset = [&] {
         model.set(shapeCountIndex(2), 5.0);
@@ -4807,7 +4821,7 @@ void testShapePick(const std::filesystem::path &dir, Renderer &renderer) {
               "a symmetric curve's middle point picked with another stays in the middle as they move");
     }
 
-    // The Curve card still widened beside the SEQ view: Ctrl+A over the roll picks its notes, not the shape's points,
+    // With a Curve source in the patch, Ctrl+A over the SEQ roll picks its notes, not the shape's points,
     // and Delete then removes the note, leaving the shape as it was.
     {
         click(view, {308.0f, 116.0f}); // the SEQ tab
@@ -4821,7 +4835,7 @@ void testShapePick(const std::filesystem::path &dir, Renderer &renderer) {
                            model.value(shapeCountIndex(2)) == 5.0;
         view.undo();
         check(took && notes,
-              "Ctrl+A over the SEQ roll picks its notes while a Curve card is widened, and Delete removes them");
+              "Ctrl+A over the SEQ roll picks its notes, not a Curve's points, and Delete removes them");
     }
 }
 
@@ -5669,16 +5683,10 @@ void testSeqCurvePick(const std::filesystem::path &dir, Renderer &renderer) {
 // Folding cards: the chevron left of an effect card's cross folds it to a strip (38 px, its neighbours closing
 // up), whose icon stays where it was and still switches it, and whose name unfolds it; an LFO card folds the
 // same way (to 0.2 of a place) and its strip's grip still moves it.
-// A Custom LFO's card widens to edit its shape in the modulation panel, the panels above staying in use: picking
-// Custom, or a click on a Custom LFO's display or its widen button, widens it to two card places, the next card
-// moving along. Its shape is drawn there as in the full-size editor; its tools invert, reverse, shift and copy it, Points | Steps and Snap
-// pick how a click works and whether points snap; its full-size button opens the shape over the panels, greying the
-// card's editor out until it closes, and its own collapse button, another shape or folding takes the card back to
-// its size; collapsing the modulation panel leaves it widened.
 // A Curve source's loop and its Sustain, as the editor works them. Its card's five clock modes, Sustain last, under the
 // sync switch, where an LFO's four leave its Unipolar switch; its Rate shown and typed as the curve's length while it
 // plays its curve once from each note; its loop's bar on a strip over its plot, in the full-size editor and in the
-// widened card, dragged as the SEQ view's loop, on the grid's columns; what the clock mode doesn't play dimmed; its
+// card, dragged as the SEQ view's loop, on the grid's columns; what the clock mode doesn't play dimmed; its
 // points' Set as Loop Start and Set as Loop End; its places read as times, beats or a share of the cycle.
 void testCurveLoop(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
@@ -5826,8 +5834,7 @@ void testCurveLoop(const std::filesystem::path &dir, Renderer &renderer) {
 
     // The full-size editor: its title row's clock list, as its card's but opening under its own button, its Unipolar
     // and sync switches and its Rate.
-    click(view, lfoDisplay(0));
-    click(view, wideButton(0, 2));
+    click(view, expandButton(0));
     const Rect titleList = kTitleList; // after its name
     auto titleClock = [&](int mode) {
         click(view, titleList.center());
@@ -5868,7 +5875,7 @@ void testCurveLoop(const std::filesystem::path &dir, Renderer &renderer) {
           "sync, and its Phase and Slew");
 
     // While the card's Phase knob is held, a line across the plot where notes would start the curve (at 30 %), in the
-    // full-size editor and, that closed, in the widened card (read off the rendered pixels, low on the plot, clear of
+    // full-size editor and, that closed, in the card (read off the rendered pixels, low on the plot, clear of
     // the curve and the grid's lines), gone once it is let go.
     {
         const int phase = paramIndex(0, SourceParam::Phase);
@@ -5903,14 +5910,14 @@ void testCurveLoop(const std::filesystem::path &dir, Renderer &renderer) {
         const bool inEditor = whileHeld(shapeAt(0.3, -0.8), "10h-curve-phase-held.png");
         click(view, kShapeDone);
         const Point inCard{cardShapeAt(0, 0.3, -0.8).x - 0.5f, cardShapeAt(0, 0.3, -0.8).y};
-        const bool inWideCard = whileHeld(inCard, "10h-curve-phase-held-card.png");
-        click(view, wideButton(0, 2)); // the full-size editor again, for what follows
+        const bool inPlace = whileHeld(inCard, "10h-curve-phase-held-card.png");
+        click(view, expandButton(0)); // the full-size editor again, for what follows
         model.set(phase, phaseBefore);
         view.poll();
-        std::printf("      the phase line: %d faint, %d in the editor, %d in the card\n", faint, inEditor, inWideCard);
-        check(faint && inEditor && inWideCard && model.value(phase) == phaseBefore,
+        std::printf("      the phase line: %d faint, %d in the editor, %d in the card\n", faint, inEditor, inPlace);
+        check(faint && inEditor && inPlace && model.value(phase) == phaseBefore,
               "a Curve's Phase shows as a faint dashed line where notes start it, a solid one while its knob is held, "
-              "in the full-size editor and in its widened card (read off the rendered pixels)");
+              "in the full-size editor and in its card (read off the rendered pixels)");
     }
 
     // Its loop's strip over the plot, on 16 columns: an end dragged sizes it, the start too, its middle moves it as long
@@ -6028,9 +6035,14 @@ void testCurveLoop(const std::filesystem::path &dir, Renderer &renderer) {
     // Then Copy Shape, and Paste Shape while a shape is copied, as over any shape.
     std::vector<std::string> wanted{tr(Str::MenuSetLoopEnd), "", tr(Str::MenuDeletePoint), "", tr(Str::MenuCopyShape)};
     std::vector<std::string> firstWanted{tr(Str::MenuSetLoopStart), "", tr(Str::MenuCopyShape)};
-    if (!shapeClipboard().empty())
-        for (std::vector<std::string> *list : {&wanted, &firstWanted})
+    for (std::vector<std::string> *list : {&wanted, &firstWanted}) {
+        if (!shapeClipboard().empty())
             list->push_back(tr(Str::MenuPasteShape));
+        list->push_back("");
+        for (const Str entry : {Str::MenuInvertShape, Str::MenuReverseShape, Str::MenuShiftShapeLeft,
+                                Str::MenuShiftShapeRight, Str::MenuResetShape})
+            list->push_back(tr(entry));
+    }
     std::printf("      a point's menu: %zu entries at the loop's end, %zu on the first point; loop %.4f to %.4f\n",
                 onEnd.size(), first.size(), model.value(loopStart), model.value(loopEnd));
     check(setEnd && setStart && startUndone && onEnd == wanted && first == firstWanted,
@@ -6055,10 +6067,10 @@ void testCurveLoop(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove(shapeAt(pointX, 0.0), {});
     check(renderer.save(view, dir / "10h-curve-editor-sustain.png"), "render a Curve's full-size editor in Sustain");
 
-    // The widened card: its loop's strip along the top of its plot, its end dragged and a double-click looping the
+    // The card: its loop's strip along the top of its plot, its end dragged and a double-click looping the
     // whole curve again; no strip one-shot.
     click(view, kShapeDone);
-    auto cardStripAt = [](double x) { return Point{cardX(0) + 281.0f + static_cast<float>(x) * 264.0f, 605.0f}; };
+    auto cardStripAt = [](double x) { return Point{cardShapeAt(0, x, 0.0).x, detail::lfoCardPlot(0).y - 4.0f}; };
     model.set(loopStart, 0.25);
     model.set(loopEnd, 0.5);
     view.poll();
@@ -6074,7 +6086,7 @@ void testCurveLoop(const std::filesystem::path &dir, Renderer &renderer) {
     drag(view, cardStripAt(0.5), cardStripAt(0.74));
     const bool cardNoBar = loopIs(0.0, 0.5);
     check(cardEnd && cardShot && cardWhole && cardNoBar,
-          "a widened Curve card's loop is set on a strip along its plot's top, and has none one-shot");
+          "a Curve card's loop is set on a strip along its plot's top, and has none one-shot");
 
     // Let go in Sustain, a Curve's dot keeps to its curve, as an envelope's does, and a dashed line across shows the
     // level it puts out (read off the rendered pixels): what it carries on top of the curve moves the line, not the dot.
@@ -6535,8 +6547,7 @@ void testShapeCopyPaste(const std::filesystem::path &dir, Renderer &renderer) {
     const bool pasteOffered = entry(onEnv, Str::MenuPasteShape) >= 0;
     const int envCount = count(env);
 
-    // Ctrl+V over the Curve source's widened card: as it is, with its loop region; one undo step.
-    click(view, lfoDisplay(0));
+    // Ctrl+V over the Curve source's card: as it is, with its loop region; one undo step.
     view.mouseMove(cardShapeAt(0, 0.5, 0.0), {});
     const bool took = view.seqKey(View::Key::Paste, false);
     bool same = count(lfo) == envCount;
@@ -6668,7 +6679,12 @@ void testShapeCopyPaste(const std::filesystem::path &dir, Renderer &renderer) {
     check(lane && back, "a shape pastes into a sequencer lane across its pattern, and the lane's curve copies back");
 }
 
-void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
+// A Curve source's card, as wide as every other, edits its shape in place, the panels above staying in use: points added
+// and dragged in its plot as in the full-size editor, its shape's context menu inverting, reversing, shifting, resetting
+// and copying it, Points | Steps and Snap (under its clock list) picking how a click works and whether points snap, and
+// the steppers its Snap's arrow opens setting the grid, in every Curve card alike; its full-size button
+// opens the shape over the panels, greying the card's editor out until it closes.
+void testCurveCard(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
     View view(model);
     for (int lfo = 0; lfo < 3; ++lfo)
@@ -6679,8 +6695,6 @@ void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
     };
     auto roughly = [](double a, double b, double within = 0.01) { return std::abs(a - b) < within; };
     const int count = shapeCountIndex(0);
-    // The power switch of the card at a place, and whose it is: LFO 2's card one place along while LFO 1's is wide.
-    auto powerAt = [&](float place, float span) { return detail::sourcePower(place, span).center(); };
     auto switches = [&](Point at, int lfo) {
         click(view, at);
         const bool off = model.value(sourceEnabledIndex(lfo)) == 0.0;
@@ -6689,25 +6703,16 @@ void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
     };
     model.set(paramIndex(0, SourceParam::Type), static_cast<double>(SourceType::Curve));
     view.poll();
-    click(view, lfoDisplay(0));
-    const bool widened = switches(powerAt(0, 2.0f), 0) && switches(sourcePower(2), 1);
-    click(view, wideButton(0, 0));
-    const bool normal = switches(sourcePower(1), 1);
-    click(view, lfoDisplay(0));
-    const bool again = switches(powerAt(0, 2.0f), 0) && switches(sourcePower(2), 1);
-    // Its normal card's widen button, beside its power switch, widens it too.
-    click(view, wideButton(0, 0));
-    view.mouseMove(detail::lfoWidenButton(0.0f).center(), {});
-    const bool button = renderer.save(view, dir / "10d0-lfo-card-widen-button.png") && switches(sourcePower(1), 1);
-    click(view, detail::lfoWidenButton(0.0f).center());
-    const bool byButton = switches(powerAt(0, 2.0f), 0) && switches(sourcePower(2), 1);
-    check(widened && normal && again && button && byButton,
-          "a click on a Curve source's display widens its card, and so does its widen button");
+    // The next card one place along, as after any other source's.
+    view.mouseMove(expandButton(0), {});
+    const bool shot = renderer.save(view, dir / "10d0-lfo-card-expand-button.png");
+    check(shot && switches(sourcePower(0), 0) && switches(sourcePower(1), 1),
+          "a Curve source's card is as wide as the others");
     // The inspector stays: its Phase knob turns while the shape shows.
     const double fineBefore = model.value(paramIndex(0, OpParam::Phase));
     drag(view, kOpPhaseKnob, {kOpPhaseKnob.x, kOpPhaseKnob.y - 30.0f});
     check(model.value(paramIndex(0, OpParam::Phase)) != fineBefore && model.openEdits == 0,
-          "the inspector's knobs turn while a widened card shows an LFO's shape");
+          "the inspector's knobs turn while a Curve card shows its shape");
     view.undo();
 
     // Points as in the full-size editor: a double-click adds one, a drag moves it, a double-click deletes it.
@@ -6723,19 +6728,20 @@ void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
     view.poll();
     view.mouseMove(cardShapeAt(0, 0.75, -0.4), {});
     check(added && dragged && model.openEdits == 0 && renderer.save(view, dir / "10d-lfo-card.png"),
-          "a widened card's shape takes points and drags, as the full-size editor's");
+          "a Curve card's shape takes points and drags, as the full-size editor's");
     model.live.voices = 0;
     view.poll();
 
-    // The tools: Invert flips each level; Reverse runs the shape back to front, the first point staying first and each
+    // Its context menu's tools: Invert flips each level; Reverse runs the shape back to front, the first point staying first and each
     // bend the other way; Shift moves it a grid column later or earlier round the cycle, a point put on the curve where
-    // the new start falls; each one undo step.
+    // the new start falls; Reset Shape puts the triangle back; each one undo step. Over empty room in the plot.
+    const Point empty = cardShapeAt(0, 0.12, 0.45);
     model.set(shapePointIndex(0, 1, PointField::Curve), 0.5);
-    click(view, lfoTool(0, 0));
+    pickShapeEntry(view, empty, Str::MenuInvertShape);
     const bool inverted = pointValue(0, 0, PointField::Y) == 1.0 && pointValue(0, 1, PointField::Y) == -1.0 &&
                           roughly(pointValue(0, 2, PointField::Y), 0.4, 0.03) &&
                           pointValue(0, 1, PointField::Curve) == 0.5;
-    click(view, lfoTool(0, 1));
+    pickShapeEntry(view, empty, Str::MenuReverseShape);
     const bool reversed = model.value(count) == 3.0 && pointValue(0, 0, PointField::Y) == 1.0 &&
                           roughly(pointValue(0, 1, PointField::X), 0.25) &&
                           roughly(pointValue(0, 1, PointField::Y), 0.4, 0.03) &&
@@ -6744,24 +6750,70 @@ void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
     const double third = pointValue(0, 1, PointField::X); // the reversed shape's second point, a little off 0.25
     model.layout().shapeGridX = 4;
     model.set(shapePointIndex(0, 1, PointField::X), 0.25);
-    click(view, lfoTool(0, 3)); // right: from (0, 1), (0.25, 0.4), (0.5, -1) to a start halfway back up to 1
+    pickShapeEntry(view, empty, Str::MenuShiftShapeRight); // right: from (0, 1), (0.25, 0.4), (0.5, -1) to a start halfway back up to 1
     const bool right = model.value(count) == 4.0 && roughly(pointValue(0, 0, PointField::Y), 0.0, 1e-9) &&
                        pointValue(0, 1, PointField::X) == 0.25 && pointValue(0, 1, PointField::Y) == 1.0 &&
                        pointValue(0, 2, PointField::X) == 0.5 && pointValue(0, 3, PointField::X) == 0.75 &&
                        pointValue(0, 3, PointField::Y) == -1.0;
-    click(view, lfoTool(0, 2)); // left again: the point at 0.25 comes first, the one put in stays at the end
+    pickShapeEntry(view, empty, Str::MenuShiftShapeLeft); // left again: the point at 0.25 comes first, the one put in stays at the end
     const bool left = model.value(count) == 4.0 && pointValue(0, 0, PointField::Y) == 1.0 &&
                       pointValue(0, 1, PointField::X) == 0.25 && pointValue(0, 2, PointField::X) == 0.5 &&
                       pointValue(0, 3, PointField::X) == 0.75 && roughly(pointValue(0, 3, PointField::Y), 0.0, 1e-9);
     view.undo();
     view.undo();
+    pickShapeEntry(view, empty, Str::MenuResetShape);
+    const bool reset = model.value(count) == 2.0 && pointValue(0, 0, PointField::Y) == -1.0;
+    view.undo();
     const bool undone = model.value(count) == 3.0 && pointValue(0, 1, PointField::X) == 0.25;
-    std::printf("      shape tools: inverted %d reversed %d (second point at %.4f) right %d left %d undone %d\n",
-                inverted, reversed, third, right, left, undone);
-    view.mouseMove(lfoTool(0, 3), {});
-    check(inverted && reversed && right && left && undone && renderer.save(view, dir / "10e-lfo-card-tools.png"),
-          "a widened card's tools invert, reverse and shift its shape, each one undo step");
+    std::printf("      shape tools: inverted %d reversed %d (second point at %.4f) right %d left %d reset %d "
+                "undone %d\n",
+                inverted, reversed, third, right, left, reset, undone);
+    view.mouseMove(empty, {});
+    check(inverted && reversed && right && left && reset && undone && renderer.save(view, dir / "10e-lfo-card-tools.png"),
+          "a Curve's shape's menu inverts, reverses, shifts and resets it, each one undo step");
+    // The arrow after Snap opens the popup of the grid's steppers: they and the wheel over a count step an axis and
+    // leave it open, a click around it (over the plot, where it adds and picks nothing) or Escape closes it, and it leaves Snap
+    // and the shape alone.
+    const Rect gridMenu = detail::lfoGridMenu(detail::lfoCardPlot(0));
+    auto gridPart = [&](int axis, int part) { return detail::lfoGridMenuButton(gridMenu, axis, part).center(); };
+    model.layout().shapeGridX = model.layout().shapeGridY = 8;
+    std::vector<double> valuesWas(kParamCount);
+    for (int i = 0; i < kParamCount; ++i)
+        valuesWas[i] = model.value(i);
+    const uint32_t gridClosed = (renderer.save(view, dir / "10e2-lfo-card-grid-closed.png"),
+                                 renderer.pixel({gridMenu.right() - 4.0f, gridMenu.y + 6.0f}));
+    click(view, detail::lfoGridArrow(0).center());
+    const bool gridOpened = view.popupOpen();
+    doubleClick(view, gridPart(0, 2)); // 12 across, then 16 by a quick second click
+    click(view, gridPart(1, 0)); // 6 up and down
+    bool gridPicked = model.layout().shapeGridX == 16 && model.layout().shapeGridY == 6 && view.popupOpen();
+    view.wheel(gridPart(0, 1), 1.0f, {});
+    view.wheel(gridPart(1, 1), -1.0f, {});
+    gridPicked = gridPicked && model.layout().shapeGridX == 24 && model.layout().shapeGridY == 4 && view.popupOpen();
+    view.wheel(gridPart(1, 1), -5.0f, {}); // held at the fewest
+    gridPicked = gridPicked && model.layout().shapeGridY == 2;
+    view.mouseMove(gridPart(0, 2), {});
+    const bool gridShot = renderer.save(view, dir / "10e2-lfo-card-grid.png");
+    const bool gridDrawn = renderer.pixel({gridMenu.right() - 4.0f, gridMenu.y + 6.0f}) != gridClosed;
+    click(view, {gridMenu.center().x, gridMenu.bottom() + 12.0f});
+    const bool gridShut = !view.popupOpen();
+    click(view, detail::lfoGridArrow(0).center());
+    view.dialogKey(View::Key::Escape);
+    const bool gridEscaped = !view.popupOpen();
+    click(view, detail::lfoGridArrow(0).center());
+    click(view, detail::cardFold(detail::sourceCard(0.0f), true, 1).center()); // a click around it, which only closes it
+    const bool gridAround = !view.popupOpen() && model.layout().sourcesFolded == 0;
+    bool untouched = true;
+    for (int i = 0; i < kParamCount; ++i)
+        untouched = untouched && model.value(i) == valuesWas[i];
+    std::printf("      grid popup: opened %d stepped %d drawn %d shut %d escaped %d around %d untouched %d\n", gridOpened,
+                gridPicked, gridDrawn, gridShut, gridEscaped, gridAround, untouched);
+    check(gridOpened && gridPicked && gridShot && gridDrawn && gridShut && gridEscaped && gridAround &&
+              untouched && !model.layout().shapeSnap,
+          "the arrow after a Curve card's Snap opens the grid's steppers, clicked and scrolled for both axes, and a click "
+          "around them closes them (read off the rendered pixels)");
     model.layout().shapeGridX = 16;
+    model.layout().shapeGridY = 8;
 
     // Steps: a plain click draws a step, Alt+click works with points; Snap snaps a dragged point to the grid, Ctrl
     // letting it go. Both are the editor's, in the layout.
@@ -6787,66 +6839,59 @@ void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
     check(stepsOn && stepped && stepsShot && snapOn && snapped && free && !model.layout().shapeSnap,
           "Steps draws a step with a plain click, and Snap snaps a point to the grid unless Ctrl is held");
 
-    // Copy and Paste: Curve 1's shape into the Curve source in place 2, whose card, widened, takes Curve 1's back to its
-    // size.
-    click(view, lfoTool(0, 4));
+    // Copy Shape and Paste Shape: Curve 1's shape into the Curve source in place 2, both cards editing theirs.
+    pickShapeEntry(view, empty, Str::MenuCopyShape);
     model.set(paramIndex(2, SourceParam::Type), static_cast<double>(SourceType::Curve));
     view.poll();
-    click(view, lfoDisplay(3));
-    const float wideCard = 2.0f; // with LFO 1's card back to its size, LFO 3's is the third, widened
-    click(view, lfoTool(wideCard, 5));
+    const float other = 2.0f; // its card's place
+    pickShapeEntry(view, cardShapeAt(other, 0.12, 0.45), Str::MenuPasteShape);
     bool same = model.value(shapeCountIndex(2)) == model.value(count);
     for (int point = 0; point < 3 && same; ++point)
         for (PointField field : {PointField::X, PointField::Y, PointField::Curve})
             same = same && pointValue(2, point, field) == pointValue(0, point, field);
     view.undo();
-    const bool oneWide = switches(sourcePower(1), 1) && switches(powerAt(2, 2.0f), 2);
-    check(same && oneWide, "Copy and Paste take a shape from one Curve source to another, one card widened at a time");
+    drag(view, cardShapeAt(other, 0.5, 1.0), cardShapeAt(other, 0.6, 0.5));
+    drag(view, cardShapeAt(0, 0.5, -1.0), cardShapeAt(0, 0.6, -0.5));
+    const bool both = roughly(pointValue(2, 1, PointField::X), 0.6) && roughly(pointValue(0, 2, PointField::X), 0.6);
+    std::printf("      pasted alike %d, both edited %d\n", same, both);
+    view.undo();
+    view.undo();
+    check(same && both, "Copy Shape and Paste Shape take a shape from one Curve card to another, both edited in place");
 
-    // The full-size editor: the inspector hidden; its collapse button goes back into the card, still widened.
-    click(view, wideButton(wideCard, 2));
+    // The full-size editor: the inspector hidden; its done button goes back into the card.
+    click(view, expandButton(other));
     drag(view, kOpPhaseKnob, {kOpPhaseKnob.x, kOpPhaseKnob.y - 30.0f});
     const bool covered = model.value(paramIndex(0, OpParam::Phase)) == fineBefore;
-    // Meanwhile the card's own editor is greyed out and takes nothing: its Invert leaves the shape be.
+    // Meanwhile the card's own editor is greyed out and takes nothing: its grid's arrow opens no menu.
     const double firstLevel = pointValue(2, 0, PointField::Y);
-    click(view, lfoTool(wideCard, 0));
-    const bool greyed = pointValue(2, 0, PointField::Y) == firstLevel;
+    auto invert = [&] { pickShapeEntry(view, cardShapeAt(other, 0.12, 0.45), Str::MenuInvertShape); };
+    click(view, detail::lfoGridArrow(other).center());
+    const bool greyed = pointValue(2, 0, PointField::Y) == firstLevel && !view.popupOpen();
     view.mouseMove({400.0f, 728.0f}, {});
     const bool bigShot = renderer.save(view, dir / "10g-lfo-full-size.png");
     // Its plot dimmed meanwhile (read off the rendered pixels): inside its display, left of the plot.
-    const Point margin{cardShapeAt(wideCard, 0.0, 0.6).x - 4.0f, cardShapeAt(wideCard, 0.0, 0.6).y};
+    const Point margin{cardShapeAt(other, 0.0, 0.6).x - 4.0f, cardShapeAt(other, 0.0, 0.6).y};
     const uint32_t dimmedPlot = renderer.pixel(margin);
     click(view, kShapeDone);
-    const bool back = switches(powerAt(2, 2.0f), 2);
+    const bool back = switches(sourcePower(2), 2);
     // Closed by a view tab too, the card's editor is back in use.
-    click(view, wideButton(wideCard, 2));
+    click(view, expandButton(other));
     click(view, kRoutingTab);
-    click(view, lfoTool(wideCard, 0));
+    invert();
     const bool restored = pointValue(2, 0, PointField::Y) == -firstLevel;
     view.undo();
     // And by a click on the card's dimmed plot, its editor taking clicks again, undimmed.
-    click(view, wideButton(wideCard, 2));
-    click(view, cardShapeAt(wideCard, 0.5, 0.0));
-    click(view, lfoTool(wideCard, 0));
+    click(view, expandButton(other));
+    click(view, cardShapeAt(other, 0.5, 0.0));
+    invert();
     const bool plotCloses = pointValue(2, 0, PointField::Y) == -firstLevel;
     view.undo();
     renderer.save(view, dir / "10g-lfo-full-size-closed.png");
     const uint32_t plainPlot = renderer.pixel(margin);
     std::printf("      the card's plot: %08x dimmed, %08x plain\n", dimmedPlot, plainPlot);
-    // The SEQ view covering the modulation panel and going again leaves the card widened.
-    click(view, detail::kViewTabs[static_cast<int>(RoutingView::Seq)].center());
-    click(view, kRoutingTab);
-    const bool kept = switches(powerAt(2, 2.0f), 2);
-    check(covered && greyed && bigShot && back && restored && plotCloses && dimmedPlot != plainPlot && kept,
-          "the full-size editor greys the widened card's editor out, its plot dimmed (read off the rendered pixels), "
-          "until it closes, by its done button, a tab or a click on that plot, and the card stays widened while the "
-          "SEQ view covers it");
-    // Back to its size by its collapse button; its display widens it again.
-    click(view, wideButton(wideCard, 0));
-    const bool collapsed = switches(sourcePower(2), 2);
-    click(view, lfoDisplay(2));
-    check(collapsed && switches(powerAt(2, 2.0f), 2),
-          "a widened card goes back to its size by its button, and its display widens it again");
+    check(covered && greyed && bigShot && back && restored && plotCloses && dimmedPlot != plainPlot,
+          "the full-size editor greys the card's editor out, its plot dimmed (read off the rendered pixels), until it "
+          "closes, by its done button, a tab or a click on that plot");
 }
 
 // Slots past the 16 the chain had at first: one at the chain's start folds by a bit of its own, and moved by its
@@ -13946,7 +13991,7 @@ void testNewSources(const std::filesystem::path &dir, Renderer &renderer) {
     }
 
     // A Curve source, an LFO of a drawn shape, from the list (second, after LFO): unipolar to begin with, its card
-    // widened to draw its shape there (its power switch where a widened card's is), and its Unipolar switch under the
+    // drawing its shape there, and its Unipolar switch under the
     // sync button, as an LFO's, undoably.
     {
         FakeController fresh;
@@ -13959,20 +14004,19 @@ void testNewSources(const std::filesystem::path &dir, Renderer &renderer) {
         const bool curveAdded =
             fresh.value(paramIndex(0, SourceParam::Type)) == static_cast<double>(SourceType::Curve) &&
             fresh.value(unipolarParam) == 1.0;
-        const Point widePower = detail::sourcePower(0, detail::kWideSource).center();
-        click(curveView, widePower);
-        const bool wide = fresh.value(sourceEnabledIndex(0)) == 0.0;
-        click(curveView, widePower);
+        curveView.doubleClick(cardShapeAt(0, 0.75, 0.6), {}); // a point drawn in its card right away
+        const bool draws = fresh.value(shapeCountIndex(0)) == 3.0;
+        curveView.undo();
         curveView.mouseMove({600.0f, 328.0f}, {});
         const bool curveShot = renderer.save(curveView, dir / "11l-curve-source.png");
         click(curveView, curveUnipolarToggle(0)); // off: bipolar
         const bool bipolar = fresh.value(unipolarParam) == 0.0;
         curveView.undo();
-        check(curveListShot && curveAdded && wide && curveShot && bipolar && fresh.value(unipolarParam) == 1.0,
-              "+ SOURCE adds a Curve source, unipolar and widened to draw its shape, its polarity set by its switch");
+        check(curveListShot && curveAdded && draws && curveShot && bipolar && fresh.value(unipolarParam) == 1.0,
+              "+ SOURCE adds a Curve source, unipolar, its shape drawn in its card, its polarity set by its switch");
         // Folded, its name down the strip is CRV and its number, four lines and nothing after them (read off the
         // rendered pixels), as a Random card's RND.
-        click(curveView, detail::cardFold(detail::sourceCard(0, detail::kWideSource), true, detail::kWideSourceTools).center());
+        click(curveView, detail::cardFold(detail::sourceCard(0), true, 1).center());
         curveView.mouseMove({600.0f, 328.0f}, {});
         const bool foldShot = renderer.save(curveView, dir / "11m-curve-folded.png");
         const float strip = cardX(0), top = 564.0f;
@@ -14054,7 +14098,7 @@ void testModsEmpty(const std::filesystem::path &dir, Renderer &renderer) {
     // A card's button, its source modulating nothing (Env 1, on the second card), adds an empty modulation from it.
     model.set(paramIndex(1, SourceParam::Type), static_cast<double>(SourceType::Env));
     view.poll();
-    click(view, {cardX(1) + 60.0f, 736.0f});
+    click(view, detail::sourceModsButton(1, SourceType::Env, 1, 0).center());
     view.mouseMove({600.0f, 468.0f}, {});
     const bool cardShot = renderer.save(view, dir / "35j-mods-from-card.png");
     check(cardShot && model.ui.view == RoutingView::Mods &&
@@ -17432,7 +17476,7 @@ void run(const std::filesystem::path &dir, float scale) {
         check(early.gain > 60 && early.onCurve && early.y > lineY + 20.0f,
               "a release from above the sustain keeps its dot on the curve");
         // Env 1's card, half way up its attack.
-        const Region card{318, 600, 276, 100};
+        const Region card{318, 600, 276, static_cast<int>(detail::sourceDisplay(1.0f).bottom()) - 600};
         model.live = before;
         model.live.voices = 0;
         const std::vector<uint32_t> cardIdle = capture(card, "3f-env-card-dot-idle.png");
@@ -18738,12 +18782,11 @@ void run(const std::filesystem::path &dir, float scale) {
     check(scrolledBack && fxChain(model) == std::vector<int>{1, 2, 0, 3, 4},
           "dragging the scrollbar scrolls the chain back");
 
-    // LFO 2's place made a Curve source: a click on its display widens its card, whose full-size button opens its
+    // LFO 2's place made a Curve source, whose card's full-size button opens its
     // shape over the routing panel. The default shape is a triangle, with points at (0, -1) and (0.5, 1).
     model.set(paramIndex(2, SourceParam::Type), static_cast<double>(SourceType::Curve));
     view.poll();
-    click(view, lfoDisplay(2));
-    click(view, wideButton(2, 2));
+    click(view, expandButton(2));
     const int count = shapeCountIndex(2);
     auto pointValue = [&](int point, PointField field) { return model.value(shapePointIndex(2, point, field)); };
     check(model.value(count) == 2.0 && pointValue(0, PointField::Y) == -1.0 && pointValue(1, PointField::X) == 0.5,
@@ -18844,7 +18887,6 @@ void run(const std::filesystem::path &dir, float scale) {
     click(view, fxPower(model, 0));
     check(model.value(paramIndex(1, FxParam::Enabled)) == 0.0,
           "the full-size editor's collapse button closes it and the FX view is back");
-    click(view, wideButton(2, 0));
 
     // Four sources and the dashed cards, less than a card more than fit: dragged all the way, the scrollbar's thumb
     // reaches the track's right end (read off the rendered pixels).
@@ -19733,7 +19775,7 @@ void run(const std::filesystem::path &dir, float scale) {
     testSeqPicks(dir, renderer);
     testFxEmptyMods(dir, renderer);
     testBrowserPickRescanned(dir, renderer);
-    testWideLfoCard(dir, renderer);
+    testCurveCard(dir, renderer);
     testCurveLoop(dir, renderer);
     testOpEnvCurve(dir, renderer);
     testOpEnvRates(dir, renderer);

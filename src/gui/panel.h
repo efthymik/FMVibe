@@ -122,7 +122,7 @@ public:
     // Lets go of the points picked in a shape editor, as what the panel picks takes over from them.
     virtual void clearShapePick() = 0;
     // Where a drawn shape (see shapeeditor.h) is edited in place, while no full-size editor has it: a Curve source's in
-    // its widened card, a shaper effect's in its card's display (worked out from an empty card while the card doesn't
+    // its card, a shaper effect's in its card's display (worked out from an empty card while the card doesn't
     // show), a voice shaper's on its page in the inspector. What lays those out says.
     virtual Rect shapeHome(int shape) const = 0;
     // The row of cards that holds `card` (a source's, numbered as noteCard() numbers them) scrolls to show all of it.

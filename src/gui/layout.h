@@ -150,11 +150,6 @@ constexpr Rect kRatioTrack{kRatioBox.x + 6.0f, kRatioBox.y + 4.0f, kRatioBox.w -
 // A Custom wave's edit button (a pencil, as big as the keyboard switch, left of it): opens its partial editor.
 constexpr Rect kPartialEditButton{kFixedSwitch.x - 4.0f - kFixedSwitch.w, kFixedSwitch.y, kFixedSwitch.w,
                                   kFixedSwitch.h};
-// The edit button in a Custom LFO's display, a pencil in its top right corner.
-constexpr float kEditButtonW = 24.0f, kEditButtonH = 16.0f;
-inline Rect lfoEditButton(Rect display) {
-    return {display.right() - 4.0f - kEditButtonW, display.y + 4.0f, kEditButtonW, kEditButtonH};
-}
 // An operator's page: under its block, a line across, then a well whose top edge holds the tabs (one per
 // InspectorTab) and whose display under them shows what the tab picks; the tab's controls in a row under the well.
 constexpr float kOpRuleY = kInspector.y + 144.0f;
@@ -729,7 +724,7 @@ constexpr Color kMeterRed = Color::hex(0xEF4444);
 // param to modulate it, click it to bring its card into view) and the buttons
 // that add sources, then the sources' cards, kVisibleCards at a time, in the
 // order they show (UiLayout::sourceOrder).
-// Tall enough for a card's button under its display to end 12 px above its bottom. The SEQ view covers it.
+// A card's display ends 12 px above its bottom (kSourceDisplayBottom). The SEQ view covers it.
 constexpr Rect kModPanel{16.0f, kPanelsTop + 372.0f + 16.0f, 1168.0f, 258.0f};
 static_assert(kModPanel.y + kModPanel.h == kSeqPanel.y + kSeqPanel.h);
 constexpr int kVisibleCards = 4;
@@ -795,27 +790,6 @@ constexpr float kFoldedSource = (2.0f * kSourceHandleX + kSourceHandleW + kCardG
 inline Rect sourceHandleRect(Rect card) {
     return {card.x + kSourceHandleX, card.y + kSourceHandleY, kSourceHandleW, kSourceHandleW};
 }
-// A Custom LFO's card widened to edit its shape right there, two card places wide: its own controls stay where a
-// normal card has them, and the shape's plot, 264 px across, goes beside them, from under the title row down to the
-// row of the point readout and the grid's steppers, level with the MODS button.
-constexpr float kWideSource = 2.0f;
-inline Rect lfoCardPlot(float card) {
-    const Rect p = sourceCard(card, kWideSource);
-    return {p.x + 281.0f, p.y + 44.0f, 264.0f, 102.0f};
-}
-// Under the plot, along its left: Points | Steps and Snap (see lfoModeButton()), then the grid's steppers, across
-// (axis 0) then up and down: each an arrow, then a step down (part 0), its count (1) and a step up (2).
-inline Rect lfoCardGridButton(float card, int axis, int part) {
-    constexpr float kX[] = {14.0f, 32.0f, 54.0f}, kW[] = {18.0f, 22.0f, 18.0f};
-    const Rect plot = lfoCardPlot(card);
-    return {plot.x + 90.0f + axis * 88.0f + kX[part], plot.bottom() + 18.0f, kW[part], 18.0f};
-}
-// Its title row's buttons, by what they do: back to a normal card (0) and the full-size editor (2), beside the power
-// switch (cardTool()), left to right. The shape's reset (1) is the first of its tools (see lfoToolButton()).
-constexpr int kWideSourceTools = 2;
-inline Rect lfoCardButton(float card, int button) {
-    return cardTool(sourceCard(card, kWideSource), button == 0 ? 1 : 0);
-}
 // The dashed card after the sources, as tall as a card and narrower: it opens the list of source types.
 constexpr float kSourceShadowGap = 10.0f;
 constexpr float kSourceShadowW = (kCardH - kSourceShadowGap) * 0.5f;
@@ -837,7 +811,7 @@ inline Rect sourceMenuItem(Point at, SourceType type) {
 inline Rect midiInputButton(Rect card) { return {card.x + 16.0f, card.y + 42.0f, 122.0f, 22.0f}; }
 // A Follower card: its input's list button where a MIDI card's is and Peak | RMS right of it, level with it; its
 // Attack, Release, Gain and Low Cut knobs in a row under them, spaced as an envelope card's; its trace across the card
-// under those, as far down as the other cards' displays (sourceDisplay()), over the MODS button.
+// under those, as far down as the other cards' displays (sourceDisplay()).
 inline Rect followerInputButton(Rect card) { return midiInputButton(card); }
 inline Rect followerModeButton(Rect card, int rms) {
     const Rect list = followerInputButton(card);
@@ -849,7 +823,10 @@ constexpr float kFollowerKnobD = 30.0f; // as an LFO card's, which leaves them r
 inline Point followerKnob(Rect card, int knob) {
     return {card.x + 12.0f + (card.w - 24.0f) / kFollowerKnobs * (knob + 0.5f), card.y + 83.0f};
 }
-inline Rect followerDisplay(Rect card) { return {card.x + 16.0f, card.y + 118.0f, card.w - 32.0f, 32.0f}; }
+constexpr float kSourceDisplayBottom = kCardH - 12.0f; // from the card's top
+inline Rect followerDisplay(Rect card) {
+    return {card.x + 16.0f, card.y + 118.0f, card.w - 32.0f, kSourceDisplayBottom - 118.0f};
+}
 constexpr float kSourceShadowSpan = (kSourceShadowW + kCardGap) / (kCardW + kCardGap);
 constexpr float kFxIconX = 10.0f; // the icon's left edge, from the card's
 constexpr float kFxIconW = 18.0f;
@@ -919,7 +896,7 @@ inline Rect sourceMenuButton() {
 
 inline Rect sourceDisplay(float card) {
     const Rect p = sourceCard(card);
-    return {p.x + 16.0f, p.y + 98.0f, p.w - 32.0f, 52.0f};
+    return {p.x + 16.0f, p.y + 98.0f, p.w - 32.0f, kSourceDisplayBottom - 98.0f};
 }
 
 // A row of a pill's list: the target's name, between the bypass dot and the depth bar.
@@ -973,39 +950,32 @@ inline Rect modListAuxDepth(Rect row) {
     return {chip.right() - 20.0f - kAuxDepthW, chip.y, kAuxDepthW, chip.h};
 }
 
-// Under a source's display, at the card's foot, the button that shows its modulations in the MODS view.
-inline Rect sourceModsButton(float card) { // as wide as its words, about
+// Right after a source card's name in its title row, the button that shows its modulations in the MODS view: an arrow
+// and how many there are. The name's width goes by its type (as Segoe UI draws it; `digits` in its number), since the
+// widgets are laid out without a canvas to measure it on.
+inline Rect sourceModsButton(float card, SourceType type, int digits, int count) {
+    const float name = type == SourceType::Lfo        ? 28.0f
+                       : type == SourceType::Env      ? 28.0f
+                       : type == SourceType::Midi     ? 32.0f
+                       : type == SourceType::Curve    ? 38.0f
+                       : type == SourceType::Random   ? 51.0f
+                                                      : 52.0f; // Follower
     const Rect p = sourceCard(card);
-    return {p.x + 16.0f, p.y + 160.0f, 110.0f, 24.0f};
-}
-
-// A widened LFO card's column of controls has the shape's reset and tools (see ShapeTool) in a row where a normal
-// card's display is, level with the plot's foot; Points | Steps and Snap (see ShapeMode) go under the plot, as icons,
-// with the grid's steppers.
-constexpr int kShapeTools = 6;
-inline Rect lfoToolSlot(float card, int slot) { // 0 the reset, then the tools
-    const Rect d = sourceDisplay(card);
-    const float w = (d.w - kShapeTools * 4.0f) / (kShapeTools + 1);
-    return {d.x + slot * (w + 4.0f), lfoCardPlot(card).bottom() - 22.0f, w, 22.0f};
-}
-inline Rect lfoToolButton(float card, int tool) { return lfoToolSlot(card, tool + 1); }
-inline Rect lfoResetButton(float card) { return lfoToolSlot(card, 0); }
-inline Rect lfoModeButton(float card, int mode) { // Points and Steps in one pill, then Snap, from the plot's frame's edge
-    const Rect plot = lfoCardPlot(card);
-    return {plot.x - 8.0f + mode * 26.0f + (mode == 2 ? 6.0f : 0.0f), plot.bottom() + 16.0f, 26.0f, 22.0f};
+    return {p.x + kSourceHandleX + kSourceHandleW + 5.0f + name + 6.5f * static_cast<float>(digits - 1) + 9.0f,
+            p.y + 9.0f, count > 9 ? 36.0f : 30.0f, 18.0f};
 }
 
 // A source card's title row, as every card's is (cardClose()): handle and name (the row drags the card), then the fold
-// button, any always-shown buttons, the power switch and the remove cross at the right; of a card `span` places wide.
-inline Rect sourceRemove(float card, float span = 1.0f) {
-    return cardClose(sourceCard(card, span));
+// button, any always-shown buttons, the power switch and the remove cross at the right.
+inline Rect sourceRemove(float card) {
+    return cardClose(sourceCard(card));
 }
 
-inline Rect sourcePower(float card, float span = 1.0f) {
-    return cardPower(sourceCard(card, span));
+inline Rect sourcePower(float card) {
+    return cardPower(sourceCard(card));
 }
-// A Custom LFO's normal card: beside its power switch, the button that widens it (its one always-shown button).
-inline Rect lfoWidenButton(float card) {
+// A Curve card's one always-shown button, beside its power switch: its shape's full-size editor.
+inline Rect shapeExpandButton(float card) {
     return cardTool(sourceCard(card), 0);
 }
 
@@ -1073,6 +1043,38 @@ inline Rect curveUnipolarSwitch(float card) {
 inline Point curveKnob(float card, int knob) {
     const Rect p = sourceCard(card);
     return {p.x + 163.0f + knob * 40.0f, lfoKnob(card, 0).y};
+}
+
+// A Curve card's shape is edited right there: its plot where another source's display is, taking the room under
+// its controls (its frame 8 px outside it all round).
+inline Rect lfoCardPlot(float card) {
+    const Rect d = sourceDisplay(card);
+    constexpr float kTop = 95.0f, kBottom = kSourceDisplayBottom; // the frame's, from the card's top
+    const float top = sourceCard(card).y;
+    return Rect{d.x, top + kTop, d.w, kBottom - kTop}.inset(8.0f);
+}
+// Points and Steps in one pill, then Snap, as icons: in the row of its switches, at its left.
+inline Rect lfoModeButton(float card, int mode) {
+    const Rect row = curveSyncButton(card);
+    return {lfoClockButton(card).x + mode * 19.0f + (mode == 2 ? 4.0f : 0.0f), row.y, 19.0f, row.h};
+}
+// The arrow after Snap, in one pill with it, and the popup of the grid's steppers it opens over the plot's top
+// (`plot`, a lfoCardPlot(), so kept within the cards' row where the card is partly scrolled out of it): for each axis,
+// across (0) then up and down (1), its icon, then -, its count and + (`part` 0 to 2).
+inline Rect lfoGridArrow(float card) {
+    const Rect snap = lfoModeButton(card, 2);
+    return {snap.right(), snap.y, 11.0f, snap.h};
+}
+inline Rect lfoGridMenu(Rect plot) {
+    constexpr float kW = 158.0f;
+    const Rect row = sourceCardClip();
+    return {std::clamp(plot.x + 16.0f, row.x, row.right() - kW), plot.y - 10.0f, kW, 26.0f};
+}
+inline Point lfoGridMenuIcon(Rect menu, int axis) { return {menu.x + 13.0f + axis * 77.0f, menu.center().y}; }
+inline Rect lfoGridMenuButton(Rect menu, int axis, int part) {
+    const Point icon = lfoGridMenuIcon(menu, axis);
+    constexpr float kX[] = {10.0f, 26.0f, 46.0f}, kW[] = {16.0f, 20.0f, 16.0f};
+    return {icon.x + kX[part], icon.y - 8.0f, kW[part], 16.0f};
 }
 
 // ADD EFFECT at the top left, and the list it opens under it: one row per type,

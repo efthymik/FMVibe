@@ -4156,7 +4156,7 @@ bool SeqPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
                kTextLabel, ink, Align::Left, true);
         return true;
     }
-    case Kind::SeqSize: // the Curve card's expand and collapse button: out to the full size, in to the half
+    case Kind::SeqSize: // as the Curve card's full-size button: out to the full size, in to the half
         if (const Color ink = paintActionFace(c, w.rect, hovered); full())
             collapseIcon(c, w.rect.center(), ink);
         else

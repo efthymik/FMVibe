@@ -1,10 +1,9 @@
 #pragma once
 
 // The drawn shapes' editors (see shapeeditor.cpp): a Curve source's shape, a shaper's drawn curve (a shaper effect's
-// or a voice shaper's), the note source's curve and velocity's, each edited in place (a Curve source's in its widened
-// card, a shaper effect's in its card's display, a voice shaper's on its page in the inspector) or in the full-size
-// editor over the panels' row; and an operator's Custom wave's partials, in their full-size editor there. The
-// ShapeEditor keeps which are open, the points picked, its drags and the widened card, lays out, paints and edits the
+// or a voice shaper's), the note source's curve and velocity's, each edited in place (a Curve source's in its card, a
+// shaper effect's in its card's display, a voice shaper's on its page in the inspector) or in the full-size editor over the panels' row; and an operator's Custom wave's partials, in their full-size editor there. The
+// ShapeEditor keeps which are open, the points picked and its drags, lays out, paints and edits the
 // full-size editors as a panel of the editor's (their widgets listed where the routing panel's would be), and owns
 // every shape editor's widgets wherever they are listed: what lays out a card or page that holds a shape lists them
 // through drawnWidgets() and cardWidgets() and paints them through paintShaperCurve() and paintLfoCard(), and says
@@ -60,9 +59,9 @@ class ShapeEditor : public Panel {
 public:
     explicit ShapeEditor(PanelHost &host);
 
-    // What a widened LFO card's tools do to its whole shape, each one undo step: flip it upside down, play it back to
-    // front, move it a grid column earlier or later (round the cycle), and copy it to paste into another LFO.
-    enum class ShapeTool { Invert, Reverse, ShiftLeft, ShiftRight, Copy, Paste };
+    // What an LFO's (a Curve's) shape's context menu does to the whole of it, each one undo step: flip it upside down,
+    // play it back to front, and move it a grid column earlier or later (round the cycle).
+    enum class ShapeTool { Invert, Reverse, ShiftLeft, ShiftRight };
     // Its context menu's commands (see contextMenu()): a bend's Straighten and a point's Delete Point, as the View
     // numbered them, and a Curve's point's Set as Loop Start and Set as Loop End; taken only while its own menu is open,
     // so they may share their numbers with the View's.
@@ -72,15 +71,14 @@ public:
     static constexpr int kMenuSetLoopEnd = 7;
     static constexpr int kMenuCopyShape = 8; // over any shape: Copy Shape, and Paste Shape while one is copied
     static constexpr int kMenuPasteShape = 9;
+    static constexpr int kMenuShapeTool = 10; // plus the ShapeTool, over an LFO's shape
+    static constexpr int kMenuResetShape = kMenuShapeTool + static_cast<int>(ShapeTool::ShiftRight) + 1;
 
     // The big editor shows over the routing panel and the inspector while the LFO's shape is Custom, over the routing
     // panel while the note source's or velocity's curve or a voice shaper's is open, or over the effects for a shaper
     // effect's Custom curve; a shaper effect's card, or a voice shaper's page in the inspector, lets you edit its curve
     // too. A curve's points run from the left edge to the right one; an LFO's wrap around. The shape it shows, or -1.
     int shapeEditing() const;
-    // A Custom LFO's card widened to edit its shape in it (see kWideSource), or -1: a click on its display widens it,
-    // and it stays so while it is Custom and not folded, also while the full-size editor has its shape.
-    int wideLfo() const;
     // The partial editor: an operator's Custom wave, over the routing panel while the shape editor isn't; or -1.
     int partialEditing() const;
     // The panel the big editor fills.
@@ -103,12 +101,8 @@ public:
     void close();
     void openPartials(int op);
     void closePartialsBut(int op);
-    // An LFO's card widened (an LFO's full-size editor giving its shape back to it), and back to its size (its shape no
-    // longer Custom, or its card folded).
-    void widen(int lfo);
-    void narrow(int lfo);
     // A drawn shape whose place is taken by something else, or emptied (a source's place, an effect's slot): the
-    // full-size editor showing it, if it does, closes, and so does its widened card.
+    // full-size editor showing it, if it does, closes.
     void shapeGone(int shape);
 
     // Lets go of the points picked, as what a panel picks takes over from them.
@@ -123,8 +117,8 @@ public:
     void keyShape(std::vector<double> &key, int base) const;
 
     // What shows a shape in place lists and paints it through these. A shaper's drawn curve in `display` (an effect's
-    // card's, or a voice shaper's page's): its plot, its bends and its points. A widened LFO card at screen place `card`:
-    // its title row's buttons, its tools and modes, its grid's steppers and its plot with its points.
+    // card's, or a voice shaper's page's): its plot, its bends and its points. An LFO's card at screen place `card`: its
+    // title row's full-size button, its modes with the arrow of the grid's menu, and its plot with its points.
     void drawnWidgets(std::vector<Widget> &list, int unit, Rect display) const;
     void cardWidgets(std::vector<Widget> &list, int lfo, float card) const;
     // An operator's drawn envelope on its ENVELOPE tab (kOpEnvPlot): its plot, loop strip, bends and points; and its
@@ -134,12 +128,15 @@ public:
     // A shaper's transfer curve, or its drawn curve to edit: an effect slot's or (unit kFxSlots + shaper) a voice
     // shaper's.
     void paintShaperCurve(Canvas &c, Rect r, int unit);
-    // A widened LFO card's shape, at screen place `card`.
+    // An LFO card's shape, at screen place `card`.
     void paintLfoCard(Canvas &c, float card, int lfo);
 
     void forgetScoped() override;
     void widgets(std::vector<Widget> &list) const override; // a full-size editor's, while one is open
-    void popups(std::vector<Widget> &list) const override;  // a Curve's clock list, open under its title row's button
+    // A Curve's clock list, open under its title row's button; the popup of the grid's steppers, open on a Curve's card.
+    void popups(std::vector<Widget> &list) const override;
+    void closePopups() override { gridMenu_ = -1; }
+    bool step() override; // that menu closing once its card is gone from view
     void paintBack(Canvas &c) override;                      // a full-size editor, while one is open
     bool paintWidget(Canvas &c, const Widget &w, bool hovered) override;
     std::string tooltip(const Widget &w) const override;
@@ -169,13 +166,12 @@ private:
     bool isCustomWave(int op) const;
     // Whether a click on a shape draws a step rather than working with points (Shift doing the other), and whether a
     // dragged point snaps to the grid (Ctrl doing the other; the switch only where the grid shows: the big editor and
-    // a widened LFO card).
+    // an LFO's card).
     bool shapeSteps(int shape) const;
     bool shapeSnaps(int shape, bool ctrl) const;
     // The big editor's Points | Steps and Snap: left of its grid's controls under the plot, or in a shaper effect's
     // narrower editor in its title row.
     Rect shapeModeButton(int mode) const;
-    // A widened card's tools: what they make of the shape, and the shape copied, which Paste puts into another LFO.
     void applyShapeTool(int lfo, ShapeTool tool);
     struct DrawnPoint {
         double x, y, curve; // the curve bends the segment leaving it
@@ -184,12 +180,12 @@ private:
     // The edits that make the shape these points (the first at the start), or nothing when they don't fit in it.
     std::optional<std::vector<std::pair<int, double>>> drawnChanges(int shape,
                                                                     const std::vector<DrawnPoint> &points) const;
-    // How to edit a shape in the big editor or a widened LFO card, as Points | Steps and Snap have it.
+    // How to edit a shape in the big editor or an LFO's card, as Points | Steps and Snap have it.
     std::string shapeHint() const;
     // A Curve source's shape (not a retired Custom LFO's): it has a loop (see fmvibe::lfoLoop()) and a ruler reading
     // places along it (see ModulationModel::curvePlace()). Its loop's bar shows but in One-Shot, which plays the whole
     // curve. The strip that holds the bar: over the big editor's plot, with the ruler's labels, or along the top of a
-    // widened card's plot. What a press on it at `x` takes, as on the SEQ view's ruler: an end within 6 px, the loop
+    // card's plot. What a press on it at `x` takes, as on the SEQ view's ruler: an end within 6 px, the loop
     // inside it, or else a new loop drawn across; and where the mouse is on the grid's columns, which a loop's ends
     // snap to.
     bool curveShape(int shape) const;
@@ -210,7 +206,7 @@ private:
     LoopGrab loopGrabAt(int shape, float x) const;
     double loopColumn(int shape, Point p) const;
     // Its loop over the plot `r` (what the clock mode doesn't play dimmed, its ends, its bar) and its ruler's labels: in
-    // the strip over the big editor's plot, at the foot of a widened card's (`card`).
+    // the strip over the big editor's plot, at the foot of a card's (`card`).
     void paintLoop(Canvas &c, int shape, Rect r, bool card);
     // Where notes start an LFO (a Curve), as its card's display marks it while the Phase does something: a faint dashed
     // line across the plot `r` (none at its ends), a solid one while its Phase knob is dragged.
@@ -230,7 +226,7 @@ private:
     Rect shapeBelow() const;
     // The note curve's Low (0) and High (1) knobs, where the mode list is.
     Rect noteRangeKnob(int knob) const;
-    // Whether a widened card's Copy has kept a shape for Paste.
+    // Whether Copy Shape has kept a shape for Paste Shape.
     static bool shapeCopied();
     // Its geometry: its buttons, and where a shape is edited (the big editor's plot, or where it shows in place while
     // the big editor doesn't have it: see PanelHost::shapeHome()) and where a value sits there; without a shape, the big
@@ -285,7 +281,7 @@ private:
     std::vector<int> shapePicked(int shape) const;
     bool shapePointPicked(int shape, int point) const;
     void setShapePick(int shape, std::vector<int> points);
-    // Whether `shape` is shown where it can be edited: the big editor, a widened card, a shaper's card or page.
+    // Whether `shape` is shown where it can be edited: the big editor, an LFO's card, a shaper's card or page.
     bool shapeEditable(int shape) const;
     // Whether a point stays where it is across: the first, a curve's last, a symmetric curve's middle.
     bool shapePointPinned(int shape, int point) const;
@@ -308,6 +304,10 @@ private:
     // The editor's grid; `zero` is where the zero line goes, and a centered grid stresses its middle line.
     void paintShapeGrid(Canvas &c, Rect area, double zero, bool centered);
     void paintShapeGridControls(Canvas &c);
+    // The popup of the grid's steppers, open on the card of Curve gridMenu_ (-1: closed): where it shows, or nothing once
+    // the card is folded, scrolled away or covered, or its shape is in the full-size editor.
+    int gridMenu_ = -1;
+    std::optional<Rect> gridMenuRect() const;
     void paintPartialEditor(Canvas &c, int op);
     void paintClipCurveCard(Canvas &c, Rect r, int unit);
     void paintMirroredPoints(Canvas &c, int shape, float radius);
@@ -362,7 +362,6 @@ private:
     const ParamTable &table_;
     Drag drag_;
     int shapeEditor_ = -1;                   // the shape the full-size editor shows, or -1
-    int wideLfo_ = -1;                       // the LFO whose card is widened (see wideLfo()), or -1
     int partialEditor_ = -1;                 // the operator whose Custom wave's partials it shows, or -1
     std::mt19937 random_{std::random_device{}()}; // the partial editor's dice
     std::pair<int, int> menuPoint_{-1, -1}; // shape and point of the open context menu's Delete Point

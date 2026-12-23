@@ -42,7 +42,7 @@ std::string noteName(int note) {
 ShapeEditor::ShapeEditor(PanelHost &host)
     : host_(host), mods_(host.modulationModel()), fx_(host.fxGraphModel()), table_(paramTable()) {}
 
-// The freeform shape editor: an LFO's in its widened card, or in full size over the routing panel and the inspector,
+// The freeform shape editor: an LFO's in its card, or in full size over the routing panel and the inspector,
 // which it hides; a shaper's curve
 // takes a narrower panel in the middle of the effects' panel it opens from, so its plot is closer to square, the
 // inspector still covered; the note source's curve and velocity's fill the routing panel.
@@ -69,7 +69,7 @@ void ShapeEditor::forgetScoped() {
 }
 
 Rect ShapeEditor::shapeAreaNow(int shape) const {
-    // In its card, on its page in the inspector, or an LFO's in its widened card, where what shows it puts it.
+    // In its card or on its page in the inspector, where what shows it puts it.
     if (shape >= 0 && (isClipCurve(shape) || isShaperCurve(shape) || isOpEnvCurve(shape) || !isCurve(shape)) &&
         shapeEditing() != shape)
         return host_.shapeHome(shape);
@@ -236,22 +236,14 @@ int ShapeEditor::shapeEditing() const {
     return shapeEditor_;
 }
 
-int ShapeEditor::wideLfo() const {
-    if (wideLfo_ < 0 || !runsLfo(mods_.sourceTypeOf(wideLfo_)) ||
-        (!isStripSource(wideLfo_) && mods_.folded(false, wideLfo_)) || // folded
-        mods_.lfoShapeOf(wideLfo_) != LfoShape::Custom)
-        return -1;
-    return wideLfo_;
-}
-
 bool ShapeEditor::shapeSteps(int) const {
     return controller().layout().shapeSteps;
 }
 
-// Snap is for the editors that show the grid: the big one and a widened LFO card; a shaper's curve in its card or on
+// Snap is for the editors that show the grid: the big one and an LFO's card; a shaper's curve in its card or on
 // its page snaps with Ctrl alone.
 bool ShapeEditor::shapeSnaps(int shape, bool ctrl) const {
-    return ctrl != ((shape == shapeEditing() || shape == wideLfo()) && controller().layout().shapeSnap);
+    return ctrl != ((shape == shapeEditing() || !isCurve(shape)) && controller().layout().shapeSnap);
 }
 
 int shapeBase(int shape) {
@@ -319,7 +311,7 @@ std::string ShapeEditor::placeText(int shape, double x, bool brief) const {
     return shapePlaceText(clock.time, clock.length, x, brief);
 }
 
-// Over the big editor's plot frame, under the title row; along the top of a widened card's plot, in its frame.
+// Over the big editor's plot frame, under the title row; along the top of a card's plot, in its frame.
 Rect ShapeEditor::loopStrip(int shape) const {
     const Rect r = shapeArea(shape);
     if (shapeEditing() == shape)
@@ -631,12 +623,12 @@ bool ShapeEditor::addShapeStep(int shape, Point p, bool snap, const std::vector<
     return true;
 }
 
-// Alt+click anywhere in the big editor or a widened LFO card, over its points and bends too, draws a step; or
+// Alt+click anywhere in the big editor or an LFO's card, over its points and bends too, draws a step; or
 // with Steps picked, a plain click.
 bool ShapeEditor::drawsStep(const Widget &w, Modifiers mods) const {
     return mods.alt != shapeSteps(w.a) &&
            (w.kind == Kind::ShapeArea || w.kind == Kind::ShapePoint || w.kind == Kind::ShapeCurve) &&
-           (w.a == shapeEditing() || w.a == wideLfo());
+           (w.a == shapeEditing() || !isCurve(w.a));
 }
 
 void ShapeEditor::removeShapePoint(int shape, int point) {
@@ -818,16 +810,7 @@ void ShapeEditor::pasteShape(int shape) {
 // point where the new start falls, or one put there on the curve (its segment split in two, each part bent as much as
 // keeps it on the same curve), becomes the first.
 void ShapeEditor::applyShapeTool(int lfo, ShapeTool tool) {
-    if (tool != ShapeTool::Copy) // the points move along the shape, or round it
-        clearShapePick();
-    if (tool == ShapeTool::Copy) {
-        copyShape(lfo);
-        return;
-    }
-    if (tool == ShapeTool::Paste) {
-        pasteShape(lfo);
-        return;
-    }
+    clearShapePick(); // the points move along the shape, or round it
     std::vector<DrawnPoint> points = drawnPoints(lfo), changed;
     const size_t n = points.size();
     if (tool == ShapeTool::Invert) {
@@ -1010,20 +993,14 @@ bool ShapeEditor::key(Key key, bool) {
         return true;
     }
     if (key == Key::SelectAll) {
-        // The shape under the mouse, else the big editor's, else a widened card's, unless the SEQ view shows beside
-        // it (Ctrl+A there picks the roll's notes) or the mouse is over the routing graph (its nodes).
+        // The shape under the mouse, else the big editor's.
         int shape = -1;
         const std::optional<Widget> &hover = host_.hovered();
-        const RoutingView view = controller().layout().view;
         if (hover && (hover->kind == Kind::ShapeArea || hover->kind == Kind::ShapePoint ||
                       hover->kind == Kind::ShapeCurve))
             shape = hover->a;
         else if (shapeEditing() >= 0)
             shape = shapeEditing();
-        else if (wideLfo() >= 0 &&
-                 (partialEditing() >= 0 ||
-                  !(view == RoutingView::Seq || (view == RoutingView::Graph && kRouting.contains(host_.mouse())))))
-            shape = wideLfo(); // (the SEQ view and the graph show while no full-size editor is over them)
         if (shape < 0 || !shapeEditable(shape))
             return false;
         std::vector<int> points;
@@ -1054,23 +1031,9 @@ void ShapeEditor::closePartialsBut(int op) {
         partialEditor_ = -1;
 }
 
-// Widened, an LFO's card has its shape, and the full-size editor not.
-void ShapeEditor::widen(int lfo) {
-    wideLfo_ = lfo;
-    if (shapeEditing() >= 0 && !isCurve(shapeEditing()))
-        shapeEditor_ = -1;
-}
-
-void ShapeEditor::narrow(int lfo) {
-    if (wideLfo_ == lfo)
-        wideLfo_ = -1;
-}
-
 void ShapeEditor::shapeGone(int shape) {
     if (shapeEditor_ == shape)
         shapeEditor_ = -1;
-    if (wideLfo_ == shape)
-        wideLfo_ = -1;
 }
 
 Color ShapeEditor::clipColor(int unit) const {
@@ -1678,9 +1641,9 @@ void ShapeEditor::paintClipCurveCard(Canvas &c, Rect r, int unit) {
     }
 }
 
-// A widened LFO card's shape: the grid and the shape in the plot's frame, filled toward its zero line, and where
+// An LFO card's shape: the grid and the shape in the plot's frame, filled toward its zero line, and where
 // the newest voice is; its points and bends are widgets, but for while the full-size editor has the shape, which the
-// plot then only shows. Under it an arrow by each of the grid's steppers.
+// plot then only shows.
 void ShapeEditor::paintLfoCard(Canvas &c, float card, int lfo) {
     const Color color = kSourceColors[lfo];
     const Rect r = lfoCardPlot(card);
@@ -1720,11 +1683,6 @@ void ShapeEditor::paintLfoCard(Canvas &c, float card, int lfo) {
     }
     if (elsewhere)
         c.popLayer();
-
-    for (int axis = 0; axis < 2; ++axis) {
-        const Rect down = lfoCardGridButton(card, axis, 0);
-        axisIcon(c, {down.x - 8.0f, down.center().y}, axis, elsewhere ? kFaint.alpha(kDimOpacity) : kFaint);
-    }
 }
 
 // --- Its widgets.
@@ -1773,7 +1731,7 @@ void ShapeEditor::widgets(std::vector<Widget> &list) const {
             if (loopShown(editing)) // over the plot, under the points
                 add(Kind::ShapeLoop, loopStrip(editing), -1, editing);
         }
-        for (int mode = 0; mode < 3; ++mode) { // Points | Steps in one pill, and Snap, as in a widened LFO card
+        for (int mode = 0; mode < 3; ++mode) { // Points | Steps in one pill, and Snap, as in an LFO's card
             add(Kind::ShapeMode, shapeModeButton(mode), -1, editing, mode);
             if (mode == 1)
                 merge(list.size() - 2);
@@ -1933,7 +1891,36 @@ void ShapeEditor::opEnvWidgets(std::vector<Widget> &list, int op) const {
     }
 }
 
+std::optional<Rect> ShapeEditor::gridMenuRect() const {
+    if (gridMenu_ < 0 || !curveShape(gridMenu_) || mods_.folded(false, gridMenu_) || shapeEditing() == gridMenu_)
+        return std::nullopt;
+    const Rect plot = host_.shapeHome(gridMenu_);
+    const Rect row = sourceCardClip();
+    if (plot.right() <= row.x || plot.x >= row.right())
+        return std::nullopt;
+    return lfoGridMenu(plot);
+}
+
+bool ShapeEditor::step() {
+    if (gridMenu_ < 0 || gridMenuRect())
+        return false;
+    gridMenu_ = -1;
+    return true;
+}
+
 void ShapeEditor::popups(std::vector<Widget> &list) const {
+    // The grid's steppers, over the card, as the full-size editor's: a click around them closes the popup.
+    if (const std::optional<Rect> menu = gridMenuRect()) {
+        const WidgetAdder add{list};
+        const size_t from = list.size();
+        add(Kind::ShapeGridMenu, {0.0f, 0.0f, View::kWidth, host_.height()}, -1, 0);
+        add(Kind::ShapeGridMenu, *menu, -1, 1);
+        for (int axis = 0; axis < 2; ++axis)
+            for (int part = 0; part < 3; ++part)
+                add(Kind::ShapeGrid, lfoGridMenuButton(*menu, axis, part), -1, axis, part - 1);
+        for (size_t i = from; i < list.size(); ++i)
+            list[i].popup = true;
+    }
     // The mode list, opened from its title row's button (a Curve's clock modes, an envelope's One-Shot | Sustain): under
     // it, a click anywhere else closing it, its entries picked as a card's are (see View::pickListValue()).
     const int editing = shapeEditing();
@@ -1957,25 +1944,23 @@ void ShapeEditor::cardWidgets(std::vector<Widget> &list, int lfo, float card) co
     const WidgetAdder add{list};
     auto merge = [&list](size_t from) { mergeButtons(list, from); };
     const int s = lfo;
-    // Its shape in the card: the title row's buttons, the reset and tools where a normal card's display is, Points |
-    // Steps, Snap and the grid's steppers under the plot, and the plot with its points; greyed out, taking no input and
-    // without its points, while the full-size editor has the shape, but for a click on the plot, which closes it.
+    // Its shape in the card: the title row's full-size button, Points | Steps, then Snap with the arrow opening the popup
+    // of the grid's steppers, in its switches' row (a Curve's; an LFO holding the retired Custom shape has its clock list
+    // there), and the plot with its points; greyed out, taking no input and without its points, while the full-size editor has the shape, but
+    // for a click on the plot, which closes it.
     const bool elsewhere = shapeEditing() == s;
     const size_t editorStart = list.size();
-    add(Kind::ShapeCollapse, lfoCardButton(card, 0), -1, s);
-    add(Kind::ShapeExpand, lfoCardButton(card, 2), -1, s);
-    add(Kind::ShapeReset, lfoResetButton(card), -1, s);
-    for (int tool = 0; tool < kShapeTools; ++tool)
-        add(Kind::ShapeTool, lfoToolButton(card, tool), -1, s, tool);
-    for (int mode = 0; mode < 3; ++mode) {
+    add(Kind::ShapeExpand, shapeExpandButton(card), -1, s);
+    for (int mode = 0; mode < 3 && curveShape(s); ++mode) {
         add(Kind::ShapeMode, lfoModeButton(card, mode), -1, s, mode);
         list.back().compact = true; // their icons alone, named in their tooltips
         if (mode == 1) // Points | Steps in one pill
             merge(list.size() - 2);
     }
-    for (int axis = 0; axis < 2; ++axis)
-        for (int part = 0; part < 3; ++part)
-            add(Kind::ShapeGrid, lfoCardGridButton(card, axis, part), -1, axis, part - 1);
+    if (curveShape(s)) { // in one pill with Snap
+        add(Kind::ShapeGridArrow, lfoGridArrow(card), -1, s);
+        merge(list.size() - 2);
+    }
     add(Kind::ShapeArea, lfoCardPlot(card).inset(-8.0f), -1, s);
     if (loopShown(s)) // along the plot's top, under the points
         add(Kind::ShapeLoop, loopStrip(s), -1, s);
@@ -2044,12 +2029,25 @@ bool ShapeEditor::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         const UiLayout &layout = controller().layout();
         if (w.b == 0) { // the count
             c.text(w.rect, std::to_string(w.a == 0 ? layout.shapeGridX : layout.shapeGridY), kTextBody,
-                   hovered ? kText : kDim, Align::Center, true);
+                   hovered || w.popup ? kText : kDim, Align::Center, true); // in the card's popup
             break;
         }
         paintPlusMinus(c, w.rect.center(), w.b > 0, paintStepFace(c, w.rect, hovered)); // a step's button
         break;
     }
+    case Kind::ShapeGridArrow: {
+        const bool open = gridMenu_ == w.a;
+        host_.paintButtonFace(c, w, false, hovered || open, shapeColor(w.a), 0.22f, kRadiusControl);
+        paintChevron(c, w.rect.center(), hovered || open ? kText : kDim, open ? ChevronWay::Up : ChevronWay::Down, true);
+        break;
+    }
+    case Kind::ShapeGridMenu:
+        if (w.a == 1) {
+            paintMenuPanel(c, w.rect);
+            for (int axis = 0; axis < 2; ++axis)
+                axisIcon(c, lfoGridMenuIcon(w.rect, axis), axis, kDim);
+        }
+        break;
     case Kind::ShapeArea: // the box dragged across it, picking points; the rest is drawn with its editor or card
         if (drag_.kind == DragKind::ShapeBox && drag_.widget.a == w.a) {
             const Rect box{std::min(drag_.start.x, drag_.now.x), std::min(drag_.start.y, drag_.now.y),
@@ -2059,11 +2057,6 @@ bool ShapeEditor::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             c.strokeRect(box, shapeColor(w.a).alpha(0.7f), 1.0f);
             c.popClip();
         }
-        break;
-    case Kind::LfoDisplay:
-        // A freeform LFO's display opens its editor.
-        if (mods_.lfoShapeOf(w.a) == LfoShape::Custom)
-            editButton(c, lfoEditButton(w.rect), kSourceColors[w.a], hovered, false);
         break;
     case Kind::PartialEdit: // a Custom wave's, lit while its partial editor is open
         editButton(c, w.rect, kAccent, hovered, partialEditing() == w.a);
@@ -2089,19 +2082,9 @@ bool ShapeEditor::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         paintActionFace(c, w.rect, hovered);
         doneIcon(c, w.rect.center(), kText);
         break;
-    case Kind::ShapeCollapse:
     case Kind::ShapeExpand:
-    case Kind::ShapeWiden:
-        if (const Color ink = paintActionFace(c, w.rect, hovered); w.kind == Kind::ShapeCollapse)
-            collapseIcon(c, w.rect.center(), ink);
-        else
-            expandIcon(c, w.rect.center(), ink);
+        expandIcon(c, w.rect.center(), paintActionFace(c, w.rect, hovered));
         break;
-    case Kind::ShapeTool: { // Paste faint while nothing is copied
-        const bool can = w.b != static_cast<int>(ShapeTool::Paste) || shapeCopied();
-        shapeToolIcon(c, w.rect.center(), w.b, paintActionFace(c, w.rect, hovered, can));
-        break;
-    }
     case Kind::ShapeMode: { // Points | Steps, the one picked lit, and Snap lit while it is on
         const UiLayout &layout = controller().layout();
         const bool on = w.b == 2 ? layout.shapeSnap : layout.shapeSteps == (w.b == 1);
@@ -2112,7 +2095,7 @@ bool ShapeEditor::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         const char *name = tr(names[w.b]);
         const float textW = c.textWidth(name, kTextLabel, on);
         const float left = w.rect.center().x - (16.0f + textW) * 0.5f;
-        // A widened card's are their icons alone, in their middles.
+        // A card's are their icons alone, in their middles.
         const Point icon = w.compact ? w.rect.center() : Point{left + 6.0f, w.rect.center().y};
         if (w.b == 0)
             pointsIcon(c, icon, on ? litInk(color) : ink);
@@ -2149,21 +2132,15 @@ std::string ShapeEditor::tooltip(const Widget &w) const {
         return tr(Str::TipEditCurve);
     case Kind::ShapeDone:
         return tr(Str::TipDone);
-    case Kind::ShapeCollapse:
-        return tr(Str::TipShapeCollapse);
     case Kind::ShapeExpand:
         return tr(Str::TipShapeExpand);
-    case Kind::ShapeWiden:
-        return tr(Str::TipShapeWiden);
-    case Kind::ShapeTool: {
-        const Str tips[] = {Str::TipShapeInvert, Str::TipShapeReverse, Str::TipShapeShiftLeft,
-                            Str::TipShapeShiftRight, Str::TipShapeCopy, Str::TipShapePaste};
-        return tr(tips[std::clamp(w.b, 0, kShapeTools - 1)]);
-    }
     case Kind::ShapeMode:
         return tr(w.b == 0 ? Str::TipShapePoints : w.b == 1 ? Str::TipShapeSteps : Str::TipShapeSnap);
+    case Kind::ShapeGridArrow:
+        return gridMenu_ == w.a ? std::string() : std::string(tr(Str::TipShapeGridMenu));
     case Kind::ShapeGrid:
-        return w.b != 0 ? tr(w.a == 0 ? Str::TipGridAcross : Str::TipGridUpDown) : std::string();
+        // Not in a card's popup, where it would cover the grid being changed and the icons tell the axes.
+        return w.b != 0 && !w.popup ? tr(w.a == 0 ? Str::TipGridAcross : Str::TipGridUpDown) : std::string();
     default:
         return {};
     }
@@ -2174,6 +2151,7 @@ std::optional<CursorKind> ShapeEditor::cursor(const Widget &w) const {
     case Kind::ShapeCurve:
         return CursorKind::Vertical;
     case Kind::ShapeArea:
+    case Kind::ShapeGridMenu:
         return CursorKind::Arrow;
     case Kind::ShapeLoop: { // moving over the loop, left and right over an end of it or a new one, as the SEQ view's
         const LoopGrab grab = drag_.kind == DragKind::Loop ? drag_.loopGrab : loopGrabAt(w.a, host_.mouse().x);
@@ -2188,13 +2166,10 @@ std::optional<CursorKind> ShapeEditor::cursor(const Widget &w) const {
     case Kind::ShapeDone:
     case Kind::ShapeReset:
     case Kind::ShapeGrid:
-    case Kind::ShapeCollapse:
+    case Kind::ShapeGridArrow:
     case Kind::ShapeExpand:
     case Kind::ShapeBack:
-    case Kind::ShapeWiden:
-    case Kind::ShapeTool:
     case Kind::ShapeMode:
-    case Kind::LfoDisplay:
     case Kind::ClipDisplay:
     case Kind::OpEnvEdit:
         return CursorKind::Hand;
@@ -2245,25 +2220,11 @@ bool ShapeEditor::press(const Widget &w, Point p, Modifiers mods) {
     }
     UiLayout &layout = controller().layout();
     switch (w.kind) {
-    case Kind::ShapeWiden:
-    case Kind::LfoDisplay: // a Custom LFO's widens its card, which then has the shape (and the full-size editor not)
-        if (mods_.lfoShapeOf(w.a) == LfoShape::Custom) {
-            widen(w.a);
-            host_.revealCard(w.a);
-            host_.resetHover();
-        }
-        return true;
-    case Kind::ShapeDone: // an LFO's full-size editor goes back into its widened card
-        if (const int shape = shapeEditing(); shape >= 0 && !isCurve(shape)) {
-            wideLfo_ = shape;
+    case Kind::ShapeDone: // an LFO's shape goes back into its card
+        if (const int shape = shapeEditing(); shape >= 0 && !isCurve(shape))
             host_.revealCard(shape);
-        }
         shapeEditor_ = -1;
         partialEditor_ = -1;
-        return true;
-    case Kind::ShapeCollapse:
-        wideLfo_ = -1;
-        host_.resetHover();
         return true;
     case Kind::ShapeExpand:
         shapeEditor_ = w.a;
@@ -2273,9 +2234,6 @@ bool ShapeEditor::press(const Widget &w, Point p, Modifiers mods) {
     case Kind::ShapeBack: // the card's plot, dimmed: the shape back into the card, as the editor's done button does
         shapeEditor_ = -1;
         host_.resetHover();
-        return true;
-    case Kind::ShapeTool:
-        applyShapeTool(w.a, static_cast<ShapeTool>(w.b));
         return true;
     case Kind::ShapeMode:
         if (w.b == 2)
@@ -2385,6 +2343,14 @@ bool ShapeEditor::press(const Widget &w, Point p, Modifiers mods) {
         if (w.b != 0)
             stepShapeGrid(w.a, w.b);
         return true;
+    case Kind::ShapeGridArrow:
+        gridMenu_ = w.a;
+        host_.resetHover();
+        return true;
+    case Kind::ShapeGridMenu:
+        if (w.a == 0) // a click anywhere else closes it
+            gridMenu_ = -1;
+        return true;
     default:
         return false;
     }
@@ -2419,9 +2385,10 @@ bool ShapeEditor::doubleClick(const Widget &w, Point p, Modifiers mods) {
     }
 }
 
-// The grid's steppers and the tools, clicked quickly again, step and act again.
+// The grid's steppers, clicked quickly again, step again, and so do the popup's; opening and closing it is a press too.
 bool ShapeEditor::doublePress(const Widget &w) const {
-    return (w.kind == Kind::ShapeGrid && w.b != 0) || w.kind == Kind::ShapeTool;
+    return (w.kind == Kind::ShapeGrid && w.b != 0) || w.kind == Kind::ShapeGridArrow ||
+           w.kind == Kind::ShapeGridMenu;
 }
 
 void ShapeEditor::set(int index, double v) { // within its range, as the View sets a value dragged
@@ -2622,7 +2589,8 @@ bool ShapeEditor::contextMenu(const std::optional<Widget> &hit, Point, std::vect
     menuLoop_ = {-1, 0.0};
     menuCurve_ = -1;
     menuShape_ = -1;
-    // Copy Shape, and Paste Shape while one is copied, after what the point or bend offers.
+    // Copy Shape, and Paste Shape while one is copied, after what the point or bend offers; then for an LFO's (a
+    // Curve's) shape, what changes the whole of it.
     auto shapeItems = [&] {
         menuShape_ = hit->a;
         if (!items.empty())
@@ -2630,6 +2598,14 @@ bool ShapeEditor::contextMenu(const std::optional<Widget> &hit, Point, std::vect
         items.push_back({kMenuCopyShape, tr(Str::MenuCopyShape)});
         if (shapeCopied())
             items.push_back({kMenuPasteShape, tr(Str::MenuPasteShape)});
+        if (!isCurve(hit->a)) {
+            items.push_back({0, {}});
+            const Str tools[] = {Str::MenuInvertShape, Str::MenuReverseShape, Str::MenuShiftShapeLeft,
+                                 Str::MenuShiftShapeRight};
+            for (int tool = 0; tool < static_cast<int>(std::size(tools)); ++tool)
+                items.push_back({kMenuShapeTool + tool, tr(tools[tool])});
+            items.push_back({kMenuResetShape, tr(Str::MenuResetShape)});
+        }
         return true;
     };
     if (hit && (hit->kind == Kind::ShapeArea || hit->kind == Kind::ShapeLoop))
@@ -2667,6 +2643,13 @@ bool ShapeEditor::menuCommand(int command) {
             copyShape(menuShape_);
         else
             pasteShape(menuShape_);
+        return true;
+    }
+    if (command >= kMenuShapeTool && command <= kMenuResetShape && menuShape_ >= 0 && !isCurve(menuShape_)) {
+        if (command == kMenuResetShape)
+            resetShape(menuShape_);
+        else
+            applyShapeTool(menuShape_, static_cast<ShapeTool>(command - kMenuShapeTool));
         return true;
     }
     if ((command == kMenuSetLoopStart || command == kMenuSetLoopEnd) && menuLoop_.first >= 0) { // exactly at the point

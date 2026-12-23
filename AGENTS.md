@@ -767,7 +767,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     following its input; a Random card's Unipolar switch, under its clock list as a Curve card's, bipolar to begin
     with, setting its polarity and lit while unipolar (read off the rendered pixels), undoably, the wheel turning it on
     upward as it shows; a Curve source added second from the list,
-    unipolar and widened, its Unipolar switch under its clock list, undoably, and folded showing
+    unipolar, a point drawn in its card right away, its Unipolar switch under its clock list, undoably, and folded showing
     CRV and its number (read off the rendered pixels);
   - a Follower source from + SOURCE's list, on OUT at 5 ms and 150 ms: its input's list (reaching on over the keyboard
     strip) picking an operator and a filter, undoably, and Master, its last, inside the editor with the strip collapsed
@@ -783,8 +783,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - adding an empty modulation in the MODS tab: it opens its source's menu, takes a source and modulates nothing,
     then a target from Global (which offers no Mod Wheel or Pitch Bend) makes it its source's modulation, each pick undoable, and
     its × removes it; one given a source that has rows going among them, its source menu, open over the rows,
-    lighting none of them (read off the rendered pixels); a source card's button showing its modulations in MODS, or with none adding an empty one
-    from it;
+    lighting none of them (read off the rendered pixels); a source card's count after its name faint and without a face while it has
+    none (read off the rendered pixels), a click on it showing its modulations in MODS, or with none adding an empty
+    one from it;
   - a feedback's label opening into a pill whose mode part picks Smooth or DX7, undoably, a label in DX7 showing its
     glyph at rest (read off the rendered pixels);
   - a wire label under the mouse opening into a pill (read off the rendered pixels): its mode part's list picking
@@ -861,7 +862,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     step, stopping as a whole at a neighbor not picked and at the top, Shift+click adding a point and taking one away,
     a click on one of several picked picking it alone, Ctrl+A and Delete removing all but the two kept, undoably, and a
     click on empty space letting them go; on a symmetric voice shaper's page the middle point picked with another
-    staying in the middle; with the Curve card still widened beside the SEQ view, Ctrl+A over the roll picking its
+    staying in the middle; with a Curve source in the patch, Ctrl+A over the SEQ view's roll picking its
     notes, not the shape's points, and Delete removing them; and on the SEQ view's BEND lane, with Select, a box picking its points (filled and ringed, read off
     the rendered pixels), moved together and stopping at a neighbor, undoably, Shift+click adding one, with Draw a
     picked point moving the others too, Ctrl+A over the lane and Delete removing them, undoably, and a click off the
@@ -1069,13 +1070,14 @@ the plain CMake commands and installing into a host are in the [README](README.m
     pixels), one undo step, the
     edit button (a pencil) by the keyboard switch opening the partial editor and closing it, as another node's tab
     in the inspector does (read off the rendered pixels), and the full-size shape editor hiding the inspector;
-  - a Curve source's card: a click on its display widening it (the next card moving along), the inspector's knobs turning meanwhile, its shape's points added and dragged in the card, its
-    tools inverting, reversing and shifting the shape (each one undo step) and copying it into another Curve source (one card
-    widened at a time), its title row's expand button widening it as a click on its display does, Steps drawing a step with a plain click and Snap snapping a point unless Ctrl is held, its
-    full-size editor greying the card's editor out (taking no clicks), its plot dimmed (read off the rendered pixels),
-    until it closes, by its done button, a view tab or a click on that plot, the card staying widened, also while the
-    SEQ view covers the modulation panel, and the
-    card back to its size by its collapse button;
+  - a Curve source's card: as wide as the others, the inspector's knobs turning while it shows its shape, its shape's
+    points added and dragged in it, its shape's menu inverting, reversing, shifting and resetting the shape (each one
+    undo step) and copying it into another Curve source, both cards then edited in place, the arrow after its Snap opening
+    the grid's steppers, which step each axis by a click and the wheel, leave the shape and Snap alone and close at a click
+    around them (over the plot or the title row, doing nothing else) or Escape (read off the rendered pixels),
+    Steps drawing a step with a plain click and Snap snapping a point unless Ctrl is held, and its full-size editor
+    greying the card's editor out (taking no clicks), its plot dimmed (read off the rendered pixels), until it closes,
+    by its done button, a view tab or a click on that plot;
   - a Curve source's loop and Sustain: its card's clock modes a list where an LFO's shape list is, a pick, its
     arrows (round its ends) and the wheel (held at its ends) setting the mode, each one undo step, no tooltip under
     it (read off the rendered pixels), its Unipolar and sync switches under the list's right end, undoably, and its Length,
@@ -1085,7 +1087,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     places reading as times unsynced (looped too), in bars and beats synced, else as a share at 0 Hz; its full-size editor's title row
     setting its clock mode from a list of its own (opening under its button, not the card's), its Unipolar and its sync,
     and its Phase and Slew knobs taking the wheel;
-    its Phase a faint dashed line where notes start it, drawn solid while its knob is held, there and in the widened
+    its Phase a faint dashed line where notes start it, drawn solid while its knob is held, there and in the
     card (read off the rendered pixels);
     its loop's strip over the full-size plot, on the grid's columns: an end dragged
     sizing it, the start too, its middle moving it, a drag outside it drawing a new one, its ends a column apart and
@@ -1093,7 +1095,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     elsewhere; with Shift and with Ctrl, an end, the loop's middle and a new loop dragged off the columns, where the
     mouse is, each one undo step, the ends kept 1/256 apart; what each clock mode doesn't play dimmed and no bar one-shot (read off the rendered pixels); a point's
     Set as Loop Start and Set as Loop End putting that end exactly there, off the grid too, undoably, an entry that
-    would cross the other end left out, and on a loop stored the other way round moving the end it says; the widened card's strip along its plot's top, none one-shot; and, let go in
+    would cross the other end left out, and on a loop stored the other way round moving the end it says; the card's strip along its plot's top, none one-shot; and, let go in
     Sustain, its dot keeping to its curve while a dashed line across moves to the level it puts out (read off the
     rendered pixels);
   - an operator's ENVELOPE tab's ADSR | Curve switching to its drawn envelope in one undo step, drawn from its AHDSR
@@ -1681,7 +1683,7 @@ breakpoints in `src/` then hit.
 | `src/gui/lists.h` | The lists the editor's list buttons open: which params open one, their entries' values and names, and which have arrows that step along them |
 | `src/gui/fxpanel.h`, `src/gui/fxpanel.cpp` | The FX view, `FxPanel`: the effects' line of effects, splits and joins as it shows it: its two views, the row (each split a container holding its bands) and the graph's slot grid with its +s and inspector, their cards' and nodes' moves (and Ctrl-drag copies), glides and scrolling; a split's controls, which both show; the list of effects, the bin and its questions. What an effect's card holds below its title row is still the `View`'s |
 | `src/gui/fxgraph.h` | The effects graph's look (its bands' colors and the splits'), shared by the editor's files |
-| `src/gui/shapeeditor.h`, `src/gui/shapeeditor.cpp` | The drawn shapes' editors, `ShapeEditor`: Curve sources' shapes, shaper curves and the note source's and velocity's curves, edited in place (a widened source card, an effect's card, a voice shaper's page) or in the full-size editor over the panels' row, and a Custom wave's partial editor; which are open, the points picked, Points \| Steps and Snap, the grid, symmetric curves, and the shared painters of a shaper's curve and a widened card's shape |
+| `src/gui/shapeeditor.h`, `src/gui/shapeeditor.cpp` | The drawn shapes' editors, `ShapeEditor`: Curve sources' shapes, shaper curves and the note source's and velocity's curves, edited in place (a Curve source's card, an effect's card, a voice shaper's page) or in the full-size editor over the panels' row, and a Custom wave's partial editor; which are open, the points picked, Points \| Steps and Snap, the grid, symmetric curves, and the shared painters of a shaper's curve and a Curve card's shape |
 | `src/gui/shapeclip.h` | The drawn shape Copy Shape keeps, shared by the shape editors and the SEQ view's lanes, and how a paste fits it to where it goes |
 | `src/gui/modspanel.h`, `src/gui/modspanel.cpp` | The MODS view, `ModsPanel`: every modulation as a row, its filter, and the cascading menus (the target's with a search) that move it, retarget it and pick its aux |
 | `src/gui/seqpanel.h`, `src/gui/seqpanel.cpp` | The SEQ view, `SeqPanel`: the sequencer's settings card, and the piano roll with its tools, ruler, keys and lane |

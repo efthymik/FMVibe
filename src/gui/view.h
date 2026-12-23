@@ -346,7 +346,7 @@ private:
     bool sourceFolded(int source) const;
     float sourceSpan(int source) const;
     float sourceOffset(const std::vector<int> &shown, size_t index) const;
-    void setFolded(bool fx, int index, bool folded); // see PatchEdits::setFolded(), and wideLfo()
+    void setFolded(bool fx, int index, bool folded); // see PatchEdits::setFolded()
     // What scrolls sideways with a scrollbar: the effects chain and the modulation sources, by card places, and the
     // effects graph, by pixels. How long each is, how much of it shows, where it is scrolled to and its thumb.
     enum class ScrollArea { Fx, Sources, FxGraph };
@@ -397,10 +397,9 @@ private:
     // The threshold a three-band dynamics' line `line` (2 x band + 0 for Above, 1 for Below) sets: its band's, or,
     // linked, the low band's.
     int mdThreshold(int slot, int line) const;
-    // The drawn shapes' editors (see ShapeEditor, shapes_): the shape the full-size editor shows, the LFO whose card
-    // is widened and the operator whose partials show, or -1.
+    // The drawn shapes' editors (see ShapeEditor, shapes_): the shape the full-size editor shows and the operator
+    // whose partials show, or -1.
     int shapeEditing() const { return shapes_.shapeEditing(); }
-    int wideLfo() const { return shapes_.wideLfo(); }
     int partialEditing() const { return shapes_.partialEditing(); }
     // The FX view, the shaper's curve editor that opens from it, or an LFO's shape editor takes the inspector's
     // place (see InspectorPanel::covered()).
@@ -442,8 +441,7 @@ private:
     float sourceScroll() const;
     float cardOf(int source) const;
     void revealSource(int source);
-    // ModulationModel's, scrolled to show the source added, its card widened for a new Curve source; and the shape
-    // editor and widened card the place had let go.
+    // ModulationModel's, scrolled to show the source added; and the shape editor the place had let go.
     int addSource(SourceType type, int copyOf = -1); // the place it fills, or -1 with none free
     void removeSource(int source);
     // Where an LFO of the newest voice is now, and its shape there; with no voice, a free or anchored one's shared

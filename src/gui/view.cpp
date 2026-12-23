@@ -547,9 +547,6 @@ void View::stepList(int param, int dir, bool model) {
             continue;
         if (to != shown)
             pickListValue(param, to);
-        // An LFO holding the retired Custom shape (a state can) goes back to its size as it takes another, as a pick does.
-        if (isLfoShape(param))
-            shapes_.narrow(sourceOf(param));
         return;
     }
 }
@@ -664,7 +661,7 @@ bool View::sourceFolded(int source) const {
 }
 
 float View::sourceSpan(int source) const {
-    return sourceFolded(source) ? kFoldedSource : source == wideLfo() ? kWideSource : 1.0f;
+    return sourceFolded(source) ? kFoldedSource : 1.0f;
 }
 
 float View::sourceOffset(const std::vector<int> &shown, size_t index) const {
@@ -674,10 +671,8 @@ float View::sourceOffset(const std::vector<int> &shown, size_t index) const {
     return offset;
 }
 
-// Folding a card or unfolding it; a widened LFO card folded unfolds at its normal size.
+// Folding a card or unfolding it.
 void View::setFolded(bool fx, int index, bool folded) {
-    if (!fx && folded)
-        shapes_.narrow(index);
     mods_.setFolded(fx, index, folded);
 }
 
@@ -916,7 +911,7 @@ Rect View::shapeHome(int shape) const {
         return kShaperDisplay.inset(8.0f);
     if (isOpEnvCurve(shape)) // on its operator's ENVELOPE tab
         return kOpEnvPlot;
-    return lfoCardPlot(cardOf(shape)); // an LFO's, in its widened card
+    return lfoCardPlot(cardOf(shape)); // an LFO's, in its card
 }
 
 void View::revealSource(int source) {
@@ -932,8 +927,6 @@ int View::addSource(SourceType type, int copyOf) {
     if (source < 0)
         return -1;
     shapes_.shapeGone(source); // left open for a source the place held before
-    if (type == SourceType::Curve && copyOf < 0) // widened, to draw its shape right there, as picking Custom did
-        shapes_.widen(source);
     revealSource(source);
     return source;
 }
@@ -1675,21 +1668,17 @@ std::vector<View::Widget> View::widgets() const {
             add(Kind::SourceFold, {p.x, p.y + 98.0f, p.w, p.h - 98.0f}, -1, s);
             continue;
         }
-        const float span = sourceSpan(s);
-        const Rect p = sourceCard(card, span);
+        const Rect p = sourceCard(card);
         const bool lfo = runsLfo(mods_.sourceTypeOf(s)); // an LFO, or Random, a random one
-        const bool widened = s == wideLfo();
-        const bool widens = lfo && !widened && mods_.lfoShapeOf(s) == LfoShape::Custom;
-        // Its always-shown buttons beside the switch: a widened card's three, or the one that widens it.
-        const int tools = widened ? kWideSourceTools : widens ? 1 : 0;
+        // A drawn shape (a Curve's), edited in the card: a button for its full-size editor beside the switch.
+        const bool drawn = lfo && mods_.lfoShapeOf(s) == LfoShape::Custom;
+        const int tools = drawn ? 1 : 0;
         add(Kind::SourceGrip, {p.x, p.y, cardTitleRight(p, true, tools) - p.x, 34.0f}, -1, s, position);
         add(Kind::SourceFold, cardFold(p, true, tools), -1, s);
         add(Kind::SourceHandle, sourceHandleRect(p), -1, s);
-        add(Kind::Toggle, sourcePower(card, span), sourceEnabledIndex(s));
-        add(Kind::SourceRemove, sourceRemove(card, span), -1, s);
-        if (widens)
-            add(Kind::ShapeWiden, lfoWidenButton(card), -1, s);
-        if (widened)
+        add(Kind::Toggle, sourcePower(card), sourceEnabledIndex(s));
+        add(Kind::SourceRemove, sourceRemove(card), -1, s);
+        if (drawn)
             shapes_.cardWidgets(list, s, card);
         if (lfo) {
             // An LFO's shape list, and under it its clock modes, a list too; a Curve's and a Random's clock modes in
@@ -1711,8 +1700,6 @@ std::vector<View::Widget> View::widgets() const {
                 if (listMenu_ == clock)
                     lfoList = lfoClockButton(card);
             }
-            if (!widened)
-                add(Kind::LfoDisplay, sourceDisplay(card), -1, s);
             // Synced, the knob picks a note value instead of a rate and shows it as its label. An LFO's Unipolar switch
             // between its shape list and the knobs, its sync switch under it, beside its clock list; a Curve's and a
             // Random's two under their list's right end, Unipolar first, their three knobs alike beside it. A Random's
@@ -1771,8 +1758,12 @@ std::vector<View::Widget> View::widgets() const {
             for (int i = 0; i < kFollowerKnobs; ++i)
                 knob(params[i], followerKnob(p, i), kFollowerKnobD, tr(labels[i]));
         }
-        // Its modulations are listed in the MODS view, which the button under its display shows.
-        add(Kind::SourceMods, sourceModsButton(card), -1, s);
+        // Its modulations are listed in the MODS view, which their count after its name shows.
+        const std::string name = mods_.sourceName(s);
+        add(Kind::SourceMods,
+            sourceModsButton(card, mods_.sourceTypeOf(s), static_cast<int>(name.size() - name.rfind(' ') - 1),
+                             static_cast<int>(usedSlots(s).size())),
+            -1, s);
     }
     if (const auto shadow = sourceShadowCard())
         add(Kind::SourceShadow, *shadow);
@@ -4264,7 +4255,7 @@ void View::paintLfo(Canvas &c, Rect r, int lfo) {
         });
     }
     const Color color = kSourceColors[lfo];
-    if (look.flat && points.size() > 1) { // filled toward its zero line, as a widened card's shape is
+    if (look.flat && points.size() > 1) { // filled toward its zero line, as a Curve card's shape is
         std::vector<Point> area = points;
         area.push_back({points.back().x, zero});
         area.push_back({points.front().x, zero});
@@ -4352,7 +4343,7 @@ void View::paintSource(Canvas &c, float card, int s) {
     c.text({p.x + kSourceHandleX + kSourceHandleW + 5.0f, p.y + 7.0f, 80.0f, 21.0f}, mods_.sourceName(s), kTextBody,
            mods_.sourceOn(s) ? kText : kDim, Align::Left, true);
 
-    if (s == wideLfo()) {
+    if (lfo && mods_.lfoShapeOf(s) == LfoShape::Custom) {
         shapes_.paintLfoCard(c, card, s);
     } else if (lfo) {
         paintLfo(c, sourceDisplay(card), s);
@@ -4381,7 +4372,6 @@ void View::paintSource(Canvas &c, float card, int s) {
         if (live)
             c.text({d.x, d.y + 2.0f, d.w - 12.0f, 16.0f}, text, kTextLabel, kDim, Align::Right);
     }
-    // Under the display, the button that shows its modulations in the MODS view (a widget).
 }
 
 bool View::followInputOn(FollowInput input) const {
@@ -4725,14 +4715,16 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         paintCross(c, w.rect.center(), hovered ? kText : kFaint);
         break;
     case Kind::SourceMods: {
-        // A link, without a face: how many modulations the source has (No modulations with none), dim, lit under
-        // the mouse.
+        // An arrow and how many modulations the source has; with none, faint and without a face until the mouse is on
+        // it.
         const size_t count = usedSlots(w.a).size();
-        c.text(w.rect,
-               count == 0   ? tr(Str::CardNoModulations)
-               : count == 1 ? tr(Str::ModsCountOne)
-                            : trf(Str::ModsCount, {std::to_string(count)}),
-               kTextLabel, hovered ? kText : kDim, Align::Left);
+        const bool any = count > 0;
+        if (any || hovered)
+            paintActionFace(c, w.rect, hovered);
+        const Color ink = any || hovered ? (hovered ? kText : kDim) : kFaint;
+        targetsIcon(c, {w.rect.x + 10.0f, w.rect.center().y}, ink);
+        c.text({w.rect.x + 15.0f, w.rect.y, w.rect.w - 17.0f, w.rect.h}, std::to_string(count), kTextLabel, ink,
+               Align::Center, any);
         break;
     }
     case Kind::ValueText:
@@ -5852,7 +5844,7 @@ void View::paintTooltip(Canvas &c) {
         }
     if (!hover_ || drag_.kind != DragKind::None ||
         (hover_->kind != Kind::Choice && hover_->kind != Kind::Toggle &&
-         hover_->kind != Kind::SourceRemove &&
+         hover_->kind != Kind::SourceRemove && hover_->kind != Kind::SourceMods &&
          hover_->kind != Kind::PresetButton &&
          hover_->kind != Kind::PresetStep && hover_->kind != Kind::PresetNameBox &&
          hover_->kind != Kind::TempoBox && hover_->kind != Kind::TempoHost && hover_->kind != Kind::TempoSync &&
@@ -5992,6 +5984,12 @@ void View::paintTooltip(Canvas &c) {
     }
     else if (hover_->kind == Kind::UndoButton)
         text = undoText(hover_->a == 1);
+    else if (hover_->kind == Kind::SourceMods) {
+        const size_t count = usedSlots(hover_->a).size();
+        text = count == 0   ? std::string(tr(Str::CardNoModulations))
+               : count == 1 ? std::string(tr(Str::ModsCountOne))
+                            : trf(Str::ModsCount, {std::to_string(count)});
+    }
     else if (hover_->kind == Kind::SourceRemove)
         text = tr(Str::TipSourceRemove);
     else if (isSourcePower(param))
@@ -7080,9 +7078,6 @@ void View::mouseDown(Point p, Modifiers mods) {
             break; // the list stays open for another pick
         listMenu_ = -1;
         pickListValue(w.param, w.b); // a drawn curve is edited in the card, or the big editor
-        // An LFO holding the retired Custom shape (a state can) goes back to its size as it takes another.
-        if (isLfoShape(w.param))
-            shapes_.narrow(sourceOf(w.param));
         break;
     case Kind::PeqTypeButton:
         fxPanel_.showBand(w.a, w.b);
@@ -7490,7 +7485,7 @@ int View::cardAt(Point p) const {
 }
 
 // Whether the mouse is over the card as it is painted now: the card's widgets are painted after every card's face has
-// noted where it is, so a card just moved, widened or scrolled under a resting mouse counts. A card painted within
+// noted where it is, so a card just moved or scrolled under a resting mouse counts. A card painted within
 // another counts as over that one too (an effect in a split's band, for its container).
 bool View::cardFoldShown(int card) const {
     if (touched_)
@@ -7952,8 +7947,9 @@ void View::wheel(Point p, float steps, Modifiers mods) {
         }))
         return; // the panels' own (the SEQ view's, a route's label's mode, the Fixed switch)
     // Over a pill's list, its depth bars take the wheel and elsewhere it scrolls the rows, a row a notch, when they are
-    // more than it shows: nothing under the list scrolls.
-    if (hit && (hit->popup || hit->kind == Kind::ModPill) && hit->kind != Kind::SlotBar && hit->kind != Kind::ValueText) {
+    // more than it shows: nothing under the list scrolls. The grid's steppers take it in their popup too.
+    if (hit && (hit->popup || hit->kind == Kind::ModPill) && hit->kind != Kind::SlotBar &&
+        hit->kind != Kind::ValueText && hit->kind != Kind::ShapeGrid) {
         if (hit->popup && modList_ && steps != 0.0f)
             modListScroll_ = std::clamp(modListFirst() - steps, 0.0f, modListEnd());
         return;

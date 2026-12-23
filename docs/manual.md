@@ -728,7 +728,7 @@ card opens the same list. Four cards show at a time.
 Sources are numbered by type in the order they appear ("LFO 2", "Env 1", "Curve 1", "Random 1", "Follower 1",
 "MIDI 1").
 
-**A card's title row** holds the handle and the name at the left, and a fold chevron, a power switch and an **×** at the
+**A card's title row** holds the handle, the name and the number of modulations at the left, and a fold chevron, a power switch and an **×** at the
 right. The fold chevron shows while the mouse is over the card (on a touchscreen, always).
 
 - **Power** switches the source off: it then stands still and modulates nothing, but keeps its targets.
@@ -737,8 +737,8 @@ right. The fold chevron shows while the mouse is over the card (on a touchscreen
 - **Right-click** the title or handle to duplicate the source (without its targets), clear its targets, set
   Unipolar or Bipolar, or remove it.
 
-A card ends with a link that counts its modulations ("3 modulations"); click it to see them in the Mods view. With
-none, it reads **No modulations**; clicking it adds an empty modulation from the source.
+The number after the name counts the source's modulations; click it to see them in the Mods view. At 0, clicking it
+adds an empty modulation from the source.
 
 ### LFO
 
@@ -777,19 +777,20 @@ A Curve source is an LFO whose shape you draw. It has all of an LFO's controls e
 unipolar. Its shape is drawn from 2 to 64 points, starting as a triangle; the last segment wraps around to the first
 point, so the cycle loops seamlessly.
 
-A new Curve source opens **widened**, with the shape editor in the card. To widen it later, click its display or the
-expand button in its title row. Only one card is widened at a time. Its title row adds **collapse** and **full size**,
-which opens a large editor for the shape. While the large editor is open, the card's shape is dimmed; click it to
-close the editor.
+You edit the shape directly in the card. The **full size** button in the title row opens a large editor for it. While
+the large editor is open, the card's shape is dimmed; click it to close the editor.
 
-The **shape tools**, in a row beside the shape:
+**Points | Steps** and **Snap** are under the clock mode list. The arrow beside Snap opens the
+steppers for the grid's columns and rows.
 
-- **Reset**: back to the starting shape.
+Right-click the shape to change all of it:
+
+- **Copy Shape** and **Paste Shape**: copies the shape, and pastes a copied shape into this one (see
+  [Shape editors](#shape-editors)).
 - **Invert**: flips the shape upside down.
 - **Reverse**: plays it back to front.
-- **Shift left** / **Shift right**: moves it one grid column, around the cycle.
-- **Copy** and **Paste**: copies the shape, and pastes a copied shape into this one (see
-  [Shape editors](#shape-editors)).
+- **Shift Left** / **Shift Right**: moves it one grid column, around the cycle.
+- **Reset Shape**: back to the starting shape.
 
 For editing points, see [Shape editors](#shape-editors). A Curve source has a **clock mode** list. Under its right
 end are the **Unipolar** and sync switches, and beside it three knobs: Rate (Length), Phase and **Slew**, which
@@ -808,7 +809,7 @@ The **loop** is a part of the curve. A new Curve source loops the whole curve. I
 - **Free** and **Anchor** repeat only the loop.
 - **One-Shot** ignores the loop and plays the whole curve once.
 
-The loop shows as a bar over the shape, in the widened card and the full-size editor. To set it:
+The loop shows as a bar over the shape, in the card and the full-size editor. To set it:
 
 - Drag an end of the bar to resize the loop, or its middle to move it.
 - Drag outside the bar to draw a new loop.

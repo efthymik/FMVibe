@@ -47,7 +47,7 @@ inline double clipLevel(const std::vector<ShapeClip::Point> &p, double x) {
 }
 
 // A point put on the shape at `x`, splitting the segment it falls in, each part bent as much as keeps it near the same
-// curve (as a widened card's shift does), unless one is there already: where it is.
+// curve (as Shift Left and Shift Right do), unless one is there already: where it is.
 inline size_t splitClipAt(std::vector<ShapeClip::Point> &p, double x) {
     constexpr double kSame = 1e-4;
     for (size_t k = 0; k < p.size(); ++k)

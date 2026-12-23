@@ -594,7 +594,7 @@ What the plugin does and how its editor works, in full. Building and installing 
     0.83 Hz), on its knob and in its full-size editor, whose label then says Length, and a length typed into it ("1.5
     s", "800 ms") sets it; a rate typed with "Hz" still goes. The param is still the rate, so nothing saved changes.
     At 0 Hz it reads as a rate, as it always did. Its places along the curve (a point's readout, the ruler over its
-    full-size editor and along its widened card's plot) read as times whenever it is unsynced and moving, a looping
+    full-size editor and along its card's plot) read as times whenever it is unsynced and moving, a looping
     one's along a cycle of its Rate; synced, in bars and beats (1.2.1: bar, beat, sixteenth, from the cycle's start);
     standing still at 0 Hz, as a share of the cycle.
 - **Effects**, after the voices: everything the operators and filters send to the output runs through up to 32
@@ -1221,7 +1221,7 @@ changing, the first note or the last ending, and the host's tempo. It looks over
 one may have changed since it last did.
 
 Its buttons look as what they do, wherever they are. An action (undo and redo, the preset buttons, the **...**, the bins,
-the Seq view's copy and stretch, a shape's tools) is an icon alone, named in its tooltip, on a raised face; the small
+the Seq view's copy and stretch) is an icon alone, named in its tooltip, on a raised face; the small
 ones in a card's title row, its fold and its x, show that face only under the mouse itself, as tall as the power switch
 beside them, and the fold shows at all only while the mouse is over the card (an effect's, a source's or a split's
 container, the effects in its bands counting as over it, and from a finger's first touch on, always), still taking a click while hidden. A switch or a choice of a param is set in a well and lit in its color, a row of them all icons or all words. A
@@ -1245,11 +1245,11 @@ what it started goes on.
   and Seq while the sequencer is on. Tabs mark their upper right one of two ways, alike everywhere: a filled dot
   says what the tab shows is switched on (these two, and a node's tab in the inspector), and a ring, as a
   modulated knob has, says a control on the tab, shown or hidden, is modulated (an operator page's tabs). While the full-size shape, shaper curve or partial editor has the panels, no tab
-  is shown, and clicking one closes the editor (a widened LFO card's shape stays in its card).
+  is shown, and clicking one closes the editor (a Curve source's shape goes back to its card).
 - **Seq** (the sequencer, see [Sound engine](#sound-engine)): its settings on a card where the inspector floats, and
   the roll of the pattern picked in the rest, at its full size down to the modulation panel's bottom, which it covers,
   with the patterns' overview under the card; at its half size, down to the panels' row's bottom, without it.
-  - **The card**: the sequencer's power switch, and left of it the size button (the Curve card's expand button at
+  - **The card**: the sequencer's power switch, and left of it the size button (the Curve card's full-size button at
     the half size, its collapse button at the full one, its tooltip saying which); **Pattern** A to D (the one picked plays and shows in the roll; the
     overview's tiles copy and paste them), a modulation target too, in whole steps: a source's handle dropped on its
     buttons (ringed together as one while carried) modulates it, the Mods view's target menu lists it under Sequencer,
@@ -2003,21 +2003,16 @@ what it started goes on.
     octave) and a random phase, in one undo step. The reset button (a circular arrow) goes back to a
     sine, leaving the count, the done button (a check mark), or a tab, closes it, and Custom from the list or the
     edit button (a pencil) on the operator's summary line opens it again. A stroke is one undo step.
-  - **Shape editor**: adding a Curve source, a click anywhere on a Curve source's display (which shows an
-    edit button, a pencil, in its corner), or the expand button in its title row, left of its power switch, widens its card to two card places, the cards after it moving along and the row scrolling to show it
-    whole, to edit the shape right there while the panels above stay in use: the inspector's knobs, the routes and
-    the other views can be turned and switched as the shape changes. The widened card keeps the source's own controls where a normal card has them,
-    with the reset button (a circular arrow, which puts back the shape it started with) and the shape tools in a row
-    where its display was, level with the plot's foot (see below), and the shape's plot beside them, 264 px across;
-    under the plot, Points | Steps and Snap as their icons alone (named in their tooltips), then the grid's
-    steppers, and over it, as its tooltip, how to edit it. Its title row has, before the fold, power and remove
-    buttons, the collapse button (two arrows pointing in), which takes the card back to its size, and right of it the
-    full-size button (two arrows pointing apart); another shape, folding the card and removing it take it back to
-    its size too. Every edit applies as it is
-    made, so there is no done button. One card is widened at a time: widening another takes the first one back.
-    The Seq view covering the modulation panel leaves the card as it was, widened or not, for when the panel shows
-    again; it isn't saved with the patch. The full-size button opens the shape in a panel as wide as the routing panel,
-    in the middle of the panels' row over the routing panel and the inspector, which it hides while it is open, the card staying widened under it with its own editor greyed out (it takes no
+  - **Shape editor**: a Curve source's shape is edited right in its card, as wide as every other source's, while the
+    panels above stay in use: the inspector's knobs, the routes and the other views can be turned and switched as the
+    shape changes, and every Curve card on show can be edited alike. Its plot, 229 × 73 px, is where another source's
+    display is; Points | Steps and Snap, as their icons alone (named in their tooltips), are under its clock list, left
+    of its Unipolar and sync switches. The arrow after Snap opens a popup over the plot's top with the grid's
+    steppers, one for the columns (2 to 32) and one for the rows (2 to 16); the wheel over a count steps it too, and the
+    popup stays open until a click elsewhere or Escape. Every edit applies as it is made, so there is no done button. In its title row, left of its power switch, is the full-size
+    button (two arrows pointing apart).
+    The full-size button opens the shape in a panel as wide as the routing panel,
+    in the middle of the panels' row over the routing panel and the inspector, which it hides while it is open, the card's own editor greyed out under it (it takes no
     input there meanwhile); the done button (a check mark, top right) closes it, as a view tab does, and the card's
     editor is back in use; so does a click on the card's plot, which is dimmed while the full-size editor has its
     shape. A Curve's full-size editor has, in its title row after its name, its clock modes' list, its Unipolar and
@@ -2027,7 +2022,7 @@ what it started goes on.
     plot, and under it the point readout or how to edit, Points | Steps, Snap and the grid).
     A Curve source's **loop** (see the modulation above) shows as a bar in its color on a strip over the shape: in
     the full-size editor over the plot, with the ruler's labels under the bar (times, beats or shares, as its places
-    read, on round values), and in the widened card along the top of the plot, with the ruler's labels at the plot's
+    read, on round values), and in the card along the top of the plot, with the ruler's labels at the plot's
     foot. It is set as the Seq view's loop is: drag an end to size it, its middle to move it, or across the strip
     outside it to draw a new one, on the grid's columns, its ends staying a column apart; a double-click loops the
     whole curve again. With Shift or Ctrl held, a drag goes off the columns, where the mouse is (an end, the loop
@@ -2038,12 +2033,12 @@ what it started goes on.
     no bar. A point's right-click menu has **Set as Loop Start** and **Set as Loop End**, which put that end exactly
     at the point, on the grid or not, each one undo step (an entry that would put an end at or past the other is left
     out), before Delete point.
-    The **shape tools**, a row of icons (named on hover), each change the whole shape in one undo step, a quick
-    second click being another: **Invert** flips it upside down; **Reverse** plays it back to front, the first point
-    staying first and each segment bent the other way; **Shift left** and **Shift right** move it a column of the
+    A Curve source's shape's right-click menu, in the card and in the full-size editor, has five entries that change the
+    whole shape, each in one undo step: **Invert** flips it upside down; **Reverse** plays it back to front, the first
+    point staying first and each segment bent the other way; **Shift Left** and **Shift Right** move it a column of the
     grid earlier or later, round the cycle (where the new start falls, a point is put on the curve if there is none
-    there, splitting its segment without changing its course); **Copy** and **Paste** copy the shape and paste the one
-    copied, as Copy Shape and Paste Shape do (Paste faint until a shape is copied). **Copy Shape** and **Paste Shape**
+    there, splitting its segment without changing its course); **Reset Shape** puts back the triangle it started with, as
+    the full-size editor's reset button (a circular arrow) does. **Copy Shape** and **Paste Shape**
     are in the right-click menu over every drawn shape (after a point's or a bend's own entries; Paste Shape only once
     one is copied), and **Ctrl+C** and **Ctrl+V** with the mouse over it do the same: a Curve source's, an operator's
     drawn envelope, a voice shaper's or a shaper effect's Custom curve, the note source's and velocity's curves, and a
@@ -2060,19 +2055,18 @@ what it started goes on.
     segment left across its place bent as near it as it can be), saying "Pasted 16 of its 41 points"; into a lane
     across the pattern's length in steps and up the lane's range. Each says where it went ("Shape pasted into Op A
     Envelope"), Ctrl+V with nothing copied "Copy a shape first". **Points | Steps** picks what a
-    click on the shape does, in the card (under its plot) and in every big editor below, which has them too (left of its GRID, or in
+    click on the shape does, in the card and in every big editor below, which has them too (left of its GRID, or in
     a shaper effect's narrower editor in its title row, left of the reset button): with Points, as below; with
     Steps, a click draws a step, as Alt+click does with Points, and Alt+click works with points. **Snap** snaps
     points and steps to the grid without Ctrl, which then lets them go (a shaper's curve drawn right in its card or on
     its page, which show no grid, snaps with Ctrl only). Both belong to the editor, like the grid, and go for every
     shape and curve. How to edit a shape, as they have it, shows under each full-size editor's plot, where the point
-    under the mouse is shown in numbers, on two lines in smaller type where one doesn't fit, and as a widened card's
-    plot's tooltip.
+    under the mouse is shown in numbers, on two lines in smaller type where one doesn't fit.
     Drag points to move them; the point under the mouse is shown in numbers, its level as the LFO puts it out (0 to 1 for a
     unipolar one). A point stays between its neighbors, but can reach a neighbor's time: points at one time make a
     line straight up or down (a spike, say), and at that moment the LFO takes the last of them in order, the one
     the shape goes on from. Double-click empty space to add a point and a point to delete it (or right-click it).
-    **Picking several points**, in every shape editor (a Curve source's, in its widened card and full size; a shaper
+    **Picking several points**, in every shape editor (a Curve source's, in its card and full size; a shaper
     effect's and a voice shaper's drawn curve, on the card or page and in the big editor; the note source's and
     velocity's curves): a drag from empty space draws a box that picks the points it reaches (with Steps, Alt+drag,
     since a plain click draws a step there), and with Shift adds them to those picked already; Shift+click on a point
@@ -2081,10 +2075,9 @@ what it started goes on.
     any of them moves them all as far as it moves, in one undo step, keeping their spacing: across, as far as the
     nearest point not picked either side lets each go (and the first point, a curve's last and a symmetric curve's
     middle stay where they are across, moving only up and down), and up and down as far as the shape's top and bottom
-    let every one go. Ctrl+A picks every point of the shape under the mouse (else the big editor's, else a widened
-    card's), and Delete removes those picked, all but the first, a curve's ends, a symmetric curve's middle and as many
-    as keep two points, as one undo step. A click anywhere off the shape, any change of how many points it has, and
-    the shape tools and reset let the points go. What is picked isn't saved.
+    let every one go. Ctrl+A picks every point of the shape under the mouse (else the big editor's), and Delete
+    removes those picked, all but the first, a curve's ends, a symmetric curve's middle and as many as keep two points, as one undo step. A click anywhere off the shape, any change of how many points it has, and
+    Invert, Reverse, Shift Left, Shift Right and the reset let the points go. What is picked isn't saved.
     Alt+click (over a point or a bend dot too) draws a step, as in a step sequencer: a level line at the
     click's height from the grid line left of it to the one right of it, with a point at each end (Ctrl snaps its
     height to the grid too). The points between those lines go; a step beside another starts where that one ends,
@@ -2425,11 +2418,10 @@ what it started goes on.
     "Drag to assign" tooltip instead, as the macros', the note source's, the wheels' and velocity's handles do.
     A source that is another modulation's aux (see below) also gets a dotted line, in its color and bowed the
     other way, to that modulation's depth handle on screen, which is ringed with dots.
-  - A card doesn't list its modulations, and ends with a link under its display, words without a button's face:
-    it counts them in dim text ("1 modulation", "3 modulations"), the words themselves the link, lit under the mouse,
-    and shows them in the Mods view, scrolled to the source's first row. While the source
-    modulates nothing, it reads **No modulations** alone and adds an empty modulation from the source there (see the
-    Mods view), with its target's menu open.
+  - A card doesn't list its modulations: right after its name in the title row, a small button with an arrow counts
+    them ("3 modulations" in its tooltip) and shows them in the Mods view, scrolled to the source's first row. While the
+    source modulates nothing, it reads a faint 0 without a button's face, and adds an empty modulation from the source
+    there (see the Mods view), with its target's menu open. The displays reach down to the card's foot.
     A Random
     card has **Smooth** and **Chaos** knobs beside its Rate, and its display shows four made-up cycles of what they do;
     while notes play it shows the source's own last four cycles instead, as one line scrolling left with the live dot
@@ -2459,15 +2451,14 @@ what it started goes on.
     side by side: a Curve's Rate (labeled Length while it reads as one), Phase and **Slew**, a Random's Rate,
     **Smooth** and **Chaos**.
     The Phase knob is faint while it does nothing (on a free LFO that isn't anchored), and otherwise
-    a thin line on the display marks where notes start the LFO (or where the song starts an anchored one). A widened
+    a thin line on the display marks where notes start the LFO (or where the song starts an anchored one). A Curve
     card's plot and the full-size editor show it as a faint dashed line (none at 0 or 100 %), drawn solid while the
     Phase knob is held. A Curve's
     dot keeps to its curve, as an envelope's does, and a dashed line across, while it runs, shows the level it puts
-    out, which a release in Sustain takes off the curve until the next point (in its widened card and full-size
+    out, which a release in Sustain takes off the curve until the next point (in its card and full-size
     editor alike). A
     unipolar LFO's display has its zero line at the bottom. A Curve source's
-    display, or the expand button in its title row, widens its card, to edit the shape there (see the shape editor);
-    a new one starts widened.
+    shape is edited on its display (see the shape editor).
   - A new modulation starts at +30 %, upward, whatever the target's setting. The target then shows a colored ring
     for the modulation range, plus a small dot of the same color under the
     knob (on a matrix cell, centered along its foot, the ranges along its top, right of a mode's glyph; on a wire or OUT label in the
@@ -2614,7 +2605,7 @@ what it started goes on.
   double-click); each click is an undo step, as a pick from the list is, and closes the
   list if it is open. The arrow under the mouse lights in the list's color and says what it steps to (Previous type,
   Next curve, ...). A click on the rest of the button opens the list. An LFO holding the retired Custom shape, which a
-  state can, steps onto the first or last shape offered, its widened card going back to its size as a pick does.
+  state can, steps onto the first or last shape offered.
 - **Button rows**: buttons that pick one of a few (Poly | Mono, an operator's waves, a voice filter's and the filter
   effect's types, an LFO's clock modes, the partial counts, Points | Steps, the phaser's and flanger's + | −, the
   chorus's voices) and
