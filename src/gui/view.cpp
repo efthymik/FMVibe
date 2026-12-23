@@ -1556,7 +1556,7 @@ void View::envelopeWidgets(std::vector<Widget> &list, int env) const {
     // Curve handles halfway along each segment, under the points so those win where they overlap.
     for (int b = 0; b < 3; ++b) {
         const Point c = envSegmentPoint(s, b, 0.5, value(e.curve(b)), value(e.sustain));
-        add(Kind::EnvCurve, {c.x - 6.0f, c.y - 6.0f, 12.0f, 12.0f}, e.curve(b), env, b);
+        add(Kind::EnvCurve, bendGrab(c), e.curve(b), env, b);
     }
     const Point points[] = {s.p1, s.ph, s.p2, s.p4};
     for (int b = 0; b < 4; ++b)
@@ -2542,6 +2542,39 @@ std::optional<View::Widget> View::hitIn(const std::vector<Widget> &list, Point p
     return std::nullopt;
 }
 
+// Whether the mouse (or where a finger last was) can show the handle that bends a curve near it, `hit` being what is
+// under it.
+bool View::bendsShowable(const std::optional<Widget> &hit) const {
+    return (mouseOver_ || touched_) && drag_.kind == DragKind::None && !settingsOpen_ && confirm_ < 0 && !modalPanel() &&
+           !(hit && isOpenList(*hit));
+}
+
+// The bend that shows with the mouse at `p`, by its param: the one under it, else the one whose segment is nearest.
+int View::bendNear(Point p, const std::optional<Widget> &hit) const {
+    if (!bendsShowable(hit))
+        return -1;
+    if (hit && (hit->kind == Kind::ShapeCurve || hit->kind == Kind::EnvCurve))
+        return hit->param;
+    const DerivedScope scope(*this);
+    NearestBend<int> nearest{p};
+    for (const Widget &w : scopedWidgets()) {
+        if (w.disabled || (w.clip.w > 0.0f && !w.clip.contains(p)))
+            continue;
+        if (w.kind == Kind::ShapeCurve) {
+            nearest.offer(w.param, [&](double t) { return shapes_.shapeCurvePos(w.a, w.b, t); });
+        } else if (w.kind == Kind::EnvCurve) {
+            const EnvIndices e = envIndices(w.a);
+            const EnvShape s = envShape(envRect(w.a), e, [this](int index) { return value(index); }, envScale(w.a));
+            nearest.offer(w.param, [&](double t) { return envSegmentPoint(s, w.b, t, value(w.param), value(e.sustain)); });
+        }
+    }
+    return nearest.id.value_or(-1);
+}
+
+bool View::bendShown(const Widget &w) const {
+    return isActive(w) || w.param == bendNear_;
+}
+
 bool View::isHovered(const Widget &w) const {
     return drag_.kind == DragKind::None && hover_ && hover_->same(w);
 }
@@ -2605,6 +2638,8 @@ void View::paint(Canvas &c, Rect area) {
     links_ = shownLinks();
     handles_ = controller_.editorSettings().handleSize;
     ++cardPaint_;
+    playDots_.clear();
+    bendNear_ = bendNear(hoverPoint_, hover_);
     if (partial) {
         c.fillRect(area, kBackground);
     } else {
@@ -2689,6 +2724,9 @@ void View::paint(Canvas &c, Rect area) {
         }
     };
     paintWidgets(false);
+    for (const Widget &w : list) // the playing dots, over the points and bends they pass
+        if (!w.disabled && touches(w.rect.inset(-kWidgetReach)))
+            paintPlayDotOver(c, w);
     // An envelope handle's readout goes over the curve and the other handles.
     for (const Widget &w : list)
         if ((w.kind == Kind::EnvPoint || w.kind == Kind::EnvCurve) && (isHovered(w) || isActive(w))) {
@@ -4139,8 +4177,7 @@ void View::paintEnvelope(Canvas &c, Rect r, int env, Color color, bool live) {
                 dot = {s.p1.x + static_cast<float>(along) * (s.ph.x - s.p1.x), s.top};
             else if (stage != 3)
                 dot = envSegmentPoint(s, stage / 2, along, now(e.curve(stage / 2)), sustain);
-            c.fillCircle(dot, 7.0f, color.alpha(0.25f));
-            c.fillCircle(dot, 3.5f, kText);
+            paintPlayDot(c, dot, color);
         }
     }
     // A bipolar envelope swings its targets about its middle level: a line there, and a sign in the corner.
@@ -4148,6 +4185,37 @@ void View::paintEnvelope(Canvas &c, Rect r, int env, Color color, bool live) {
         const float middle = s.bottom - 0.5f * height;
         c.line({r.x + 8.0f, middle}, {r.right() - 8.0f, middle}, color.alpha(0.45f), 1.0f, true);
         c.text({r.right() - 20.0f, r.y + 3.0f, 14.0f, 14.0f}, "\xC2\xB1", kTextBody, color, Align::Center, true);
+    }
+}
+
+void View::paintPlayDot(Canvas &c, Point p, Color color, float halo) {
+    c.fillCircle(p, halo, color.alpha(0.25f));
+    c.fillCircle(p, kPlayDotRadius, kText);
+    playDots_.push_back(p);
+}
+
+// The playing dots that `handle`, a curve's point or bend painted since, may have covered.
+void View::paintPlayDotOver(Canvas &c, const Widget &handle) const {
+    switch (handle.kind) {
+    case Kind::ShapePoint:
+    case Kind::ShapeCurve:
+    case Kind::EnvPoint:
+    case Kind::EnvCurve:
+    case Kind::RatePoint:
+    case Kind::KeyPoint:
+        break;
+    default:
+        return;
+    }
+    const Point m = handle.rect.center();
+    for (const Point p : playDots_) {
+        if (std::hypot(p.x - m.x, p.y - m.y) > kPointRadius + kPointGrow + kPlayDotRadius + 1.0f)
+            continue;
+        if (handle.clip.w > 0.0f)
+            c.pushClip(handle.clip);
+        c.fillCircle(p, kPlayDotRadius, kText);
+        if (handle.clip.w > 0.0f)
+            c.popClip();
     }
 }
 
@@ -4274,8 +4342,7 @@ void View::paintLfo(Canvas &c, Rect r, int lfo) {
         const Point dot = sweep || holding ? points.back()
                                 : Point{inner.x + static_cast<float>(lfoPhaseNow(lfo)) * inner.w,
                                         inner.center().y - static_cast<float>(lfoValueNow(lfo)) * inner.h * 0.5f};
-        c.fillCircle(dot, 7.0f, color.alpha(0.25f));
-        c.fillCircle(dot, 3.5f, kText);
+        paintPlayDot(c, dot, color);
     }
 }
 
@@ -4884,7 +4951,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         const bool on = value(peqOnIndex(w.a, w.b)) >= 0.5;
         const Color color = on ? kSourceColors[w.b] : kFaint;
         const bool picked = std::min(fxPanel_.band(w.a), kPeqBands - 1) == w.b && on;
-        paintCurvePoint(c, center, color, focused, picked, 6.5f);
+        paintCurvePoint(c, center, color, focused, picked, 6.5f, true);
         c.text({center.x - 8.0f, center.y - 7.0f, 16.0f, 14.0f}, std::to_string(w.b + 1), kTextLabel,
                focused || picked ? kBackground : (on ? kText : kFaint), Align::Center, true);
         if (focused) {
@@ -5050,7 +5117,8 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         break;
     }
     case Kind::EnvCurve: // its readout goes over the handles (paintEnvReadout())
-        paintCurveBend(c, w.rect.center(), w.a < kOps ? kAccent : kSourceColors[w.a - kOps], hovered || active);
+        if (bendShown(w))
+            paintCurveBend(c, w.rect.center(), w.a < kOps ? kAccent : kSourceColors[w.a - kOps], hovered || active);
         break;
     case Kind::Key:
         paintKey(c, w, hovered, active);
@@ -6770,7 +6838,15 @@ bool View::mouseMove(Point p, Modifiers mods) {
         envZoomLeft(p);
         // The widget under the mouse, all of it (a tooltip goes under its rect), or for the partial editor's bars,
         // where along them the mouse is: its caption names the partial under it.
-        std::optional<Widget> hit = hitTest(p);
+        std::optional<Widget> hit;
+        int bend;
+        {
+            const DerivedScope scope(*this); // the widgets laid out once for both
+            hit = hitTest(p);
+            bend = bendNear(p, hit);
+        }
+        const bool bendChanged = bend != bendNear_;
+        bendNear_ = bend;
         auto same = [](const Widget &a, const Widget &b) {
             return a.same(b) && a.label == b.label && a.compact == b.compact && a.shrunk == b.shrunk &&
                    std::memcmp(&a.rect, &b.rect, sizeof(Rect)) == 0 && std::memcmp(&a.clip, &b.clip, sizeof(Rect)) == 0;
@@ -6783,7 +6859,7 @@ bool View::mouseMove(Point p, Modifiers mods) {
         const int card = cardAt(p);
         const bool cardChanged = card != hoverCard_;
         hoverCard_ = card;
-        bool changed = cardChanged || ctrlChanged || gridEdge || hit.has_value() != hover_.has_value() ||
+        bool changed = cardChanged || bendChanged || ctrlChanged || gridEdge || hit.has_value() != hover_.has_value() ||
                        (hit && !same(*hit, *hover_)) ||
                        (hit && hit->kind == Kind::PartialArea) ||
                        (hit && isRatioDisplay(*hit) && ratioDigit(p.x) != ratioDigit(before.x)) || // its lit digit

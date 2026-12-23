@@ -1180,12 +1180,12 @@ bool SeqPanel::seqCurveBends(const std::vector<SeqCurvePoint> &points, int segme
 }
 
 // The last segment's middle shows where it falls: before the pattern's end, or past it, back at the pattern's start.
-Point SeqPanel::seqCurveBendPos(const std::vector<SeqCurvePoint> &points, SeqCurve curve, int segment) const {
+Point SeqPanel::seqCurveBendPos(const std::vector<SeqCurvePoint> &points, SeqCurve curve, int segment, double along) const {
     const SeqCurvePoint &a = points[static_cast<size_t>(segment)];
     const SeqCurvePoint b = seqCurveSegmentEnd(points, segment);
-    const double middle = (a.x + b.x) * 0.5;
-    return {seqStepX(middle > seqSteps() ? middle - seqSteps() : middle),
-            seqCurveY(curve, a.y + (b.y - a.y) * shapeBend(0.5, a.curve))};
+    const double x = a.x + (b.x - a.x) * along;
+    return {seqStepX(x > seqSteps() ? x - seqSteps() : x),
+            seqCurveY(curve, a.y + (b.y - a.y) * shapeBend(along, a.curve))};
 }
 
 // A segment's middle takes a bend where it rises or falls and has room for its handle between its points.
@@ -1198,10 +1198,24 @@ int SeqPanel::seqCurveBendAt(Point p) const {
         if (!seqCurveBends(points, i))
             continue;
         const Point handle = seqCurveBendPos(points, curve, i);
-        if (std::hypot(p.x - handle.x, p.y - handle.y) <= 6.0f)
+        if (std::hypot(p.x - handle.x, p.y - handle.y) <= kBendGrabSmall)
             return i;
     }
     return -1;
+}
+
+int SeqPanel::seqCurveBendNear(Point p) const {
+    if (!seqCurveLane() || p.y < roll().grid.bottom() || !roll().grid.contains({p.x, roll().grid.y}))
+        return -1;
+    if (const int under = seqCurvePointAt(p) < 0 ? seqCurveBendAt(p) : -1; under >= 0)
+        return under;
+    const SeqCurve curve = seqLaneCurve();
+    const std::vector<SeqCurvePoint> points = seqCurvePoints(curve);
+    NearestBend<int> nearest{p};
+    for (int i = 0; i < seqCurveSegments(points); ++i)
+        if (seqCurveBends(points, i))
+            nearest.offer(i, [&](double t) { return seqCurveBendPos(points, curve, i, t); });
+    return nearest.id.value_or(-1);
 }
 
 void SeqPanel::paintSeqCurve(double from, double fromValue, double step, double v, double unit) {
@@ -1384,9 +1398,25 @@ bool SeqPanel::seqBendSegmentBends(const SeqNote &n, const std::vector<SeqCurveP
     return seqStepX(n.start + b.x) - seqStepX(n.start + a.x) >= 20.0f && std::abs(b.y - a.y) >= 1e-6;
 }
 
-Point SeqPanel::seqBendSegmentPos(const SeqNote &n, const std::vector<SeqCurvePoint> &points, int segment) const {
+Point SeqPanel::seqBendSegmentPos(const SeqNote &n, const std::vector<SeqCurvePoint> &points, int segment,
+                                  double along) const {
     const SeqCurvePoint &a = points[static_cast<size_t>(segment)], &b = points[static_cast<size_t>(segment) + 1];
-    return {seqStepX(n.start + (a.x + b.x) * 0.5), seqBendY(n, a.y + (b.y - a.y) * shapeBend(0.5, a.curve))};
+    return {seqStepX(n.start + a.x + (b.x - a.x) * along), seqBendY(n, a.y + (b.y - a.y) * shapeBend(along, a.curve))};
+}
+
+SeqPanel::BendHit SeqPanel::seqBendNear(Point p) const {
+    if (!seqBendTool() || !roll().grid.contains(p))
+        return {};
+    if (const BendHit under = seqBendPointAt(p).slot < 0 ? seqBendSegmentAt(p) : BendHit{}; under.slot >= 0)
+        return under;
+    NearestBend<BendHit> nearest{p};
+    for (const SeqNote &n : seqNotes()) {
+        const std::vector<SeqCurvePoint> points = seqBendPoints(n.slot);
+        for (int i = 0; i + 1 < static_cast<int>(points.size()); ++i)
+            if (seqBendSegmentBends(n, points, i))
+                nearest.offer({n.slot, i}, [&](double t) { return seqBendSegmentPos(n, points, i, t); });
+    }
+    return nearest.id.value_or(BendHit{});
 }
 
 SeqPanel::BendHit SeqPanel::seqBendSegmentAt(Point p) const {
@@ -1399,7 +1429,7 @@ SeqPanel::BendHit SeqPanel::seqBendSegmentAt(Point p) const {
             if (!seqBendSegmentBends(*it, points, i))
                 continue;
             const Point handle = seqBendSegmentPos(*it, points, i);
-            if (std::hypot(p.x - handle.x, p.y - handle.y) <= 6.0f)
+            if (std::hypot(p.x - handle.x, p.y - handle.y) <= kBendGrabSmall)
                 return {it->slot, i};
         }
     }
@@ -1549,7 +1579,12 @@ int SeqPanel::seqBendLitNote(Point p) const {
 }
 
 bool SeqPanel::hoverMoves(Point before, Point now) const {
-    if (!wide() || !seqBendTool() || !(roll().grid.contains(before) || roll().grid.contains(now)))
+    if (!wide())
+        return false;
+    if (seqCurveLane() && (seqCurveBendNear(before) != seqCurveBendNear(now) ||
+                           seqCurveBendAt(before) != seqCurveBendAt(now)))
+        return true;
+    if (!seqBendTool() || !(roll().grid.contains(before) || roll().grid.contains(now)))
         return false;
     const bool wasIn = roll().grid.contains(before), isIn = roll().grid.contains(now);
     const std::optional<BendLineHit> lineBefore = wasIn ? seqBendLineAt(before) : std::nullopt;
@@ -1558,7 +1593,7 @@ bool SeqPanel::hoverMoves(Point before, Point now) const {
         return true;
     return (wasIn ? seqBendPointAt(before) : BendHit{}) != (isIn ? seqBendPointAt(now) : BendHit{}) ||
            (wasIn ? seqBendSegmentAt(before) : BendHit{}) != (isIn ? seqBendSegmentAt(now) : BendHit{}) ||
-           seqBendLitNote(before) != seqBendLitNote(now);
+           seqBendNear(before) != seqBendNear(now) || seqBendLitNote(before) != seqBendLitNote(now);
 }
 
 SeqCurvePoint SeqPanel::seqBendPointFor(const SeqNote &n, Point p, bool free) const {
@@ -1626,7 +1661,7 @@ void SeqPanel::paintSeqBend(int slot, double from, double fromValue, double step
 // Each bent note's bend, at its pitch: a line from its start along its points to its end, in the notes' color
 // lightened, a faint ribbon down to the note's own row, dashed where the note is muted or plays at a chance, and past
 // its end (a point left there by a note made shorter, which doesn't play) faint and dashed. With Bend, the bends stand
-// out over the faded notes, a note not bent yet showing its line flat along its pitch, every bent note shows its points and its segments' handles, the bend of the note under the
+// out over the faded notes, a note not bent yet showing its line flat along its pitch, every bent note shows its points (and the handle of the segment nearest the mouse), the bend of the note under the
 // mouse (or whose line, point or handle is) is lit, and the mouse over a line shows a faint point where a press puts
 // one down.
 void SeqPanel::paintSeqBends(Canvas &c, const std::vector<SeqNote> &notes) {
@@ -1647,6 +1682,7 @@ void SeqPanel::paintSeqBends(Canvas &c, const std::vector<SeqNote> &notes) {
                                    ? BendHit{seqDrag_.anchor, seqDrag_.bendIndex}
                                : !dragging() && hotPoint.slot < 0 ? seqBendSegmentAt(host_.mouse())
                                                                   : BendHit{};
+    const BendHit shownBend = host_.mouseShowsBends() ? seqBendNear(host_.mouse()) : hotSegment; // or the one dragged
     for (const SeqNote &n : notes) {
         const std::vector<SeqCurvePoint> points = seqBendPoints(n.slot);
         if (points.empty() && !tool) // with Bend, a note not bent yet has its line too, along its pitch
@@ -1685,9 +1721,8 @@ void SeqPanel::paintSeqBends(Canvas &c, const std::vector<SeqNote> &notes) {
         if (!tool)
             continue;
         for (int i = 0; i + 1 < count; ++i)
-            if (seqBendSegmentBends(n, points, i)) {
-                paintCurveBend(c, seqBendSegmentPos(n, points, i), ink, hotSegment == BendHit{n.slot, i}, 2.5f);
-            }
+            if (shownBend == BendHit{n.slot, i} && seqBendSegmentBends(n, points, i))
+                paintCurveBend(c, seqBendSegmentPos(n, points, i), ink, hotSegment == shownBend, kBendSmall);
         for (int i = 0; i < count; ++i) { // as every display's points (paintCurvePoint()), small on the rows
             const SeqCurvePoint &q = points[static_cast<size_t>(i)];
             const Point dot{seqStepX(n.start + q.x), seqBendY(n, q.y)};
@@ -1705,10 +1740,8 @@ void SeqPanel::paintSeqBends(Canvas &c, const std::vector<SeqNote> &notes) {
     }
     // The mouse over a bend's line: a faint point there, where a press puts one down.
     if (!dragging() && roll().grid.contains(host_.mouse()))
-        if (const std::optional<BendLineHit> line = seqBendLineAt(host_.mouse())) {
-            c.fillCircle(line->at, 3.5f, wellColor().alpha(0.6f));
-            c.strokeCircle(line->at, 3.5f, ink.alpha(0.45f), 1.2f);
-        }
+        if (const std::optional<BendLineHit> line = seqBendLineAt(host_.mouse()))
+            c.fillCircle(line->at, 3.5f, ink.alpha(0.6f));
     // While a point is dragged, how far it bends, by it.
     if (dragging() && (seqDrag_.mode == SeqDrag::Mode::BendPoint || seqDrag_.mode == SeqDrag::Mode::BendGroup))
         if (const std::optional<SeqNote> n = seqNoteOf(seqDrag_.anchor)) {
@@ -3891,10 +3924,12 @@ void SeqPanel::paintBack(Canvas &c) {
             const int hoveredBend = dragging() && seqDrag_.mode == SeqDrag::Mode::CurveBend
                                         ? seqDrag_.anchor
                                         : seqCurveBendAt(host_.mouse());
-            for (int i = 0; i < seqCurveSegments(points); ++i) {
-                if (seqCurveBends(points, i))
-                    paintCurveBend(c, seqCurveBendPos(points, curve, i), curveInk, i == hoveredBend, 2.5f);
-            }
+            const bool bending = dragging() && seqDrag_.mode == SeqDrag::Mode::CurveBend;
+            const int shownBend = bending                    ? hoveredBend
+                                  : host_.mouseShowsBends() ? seqCurveBendNear(host_.mouse())
+                                                            : -1;
+            if (shownBend >= 0 && shownBend < seqCurveSegments(points) && seqCurveBends(points, shownBend))
+                paintCurveBend(c, seqCurveBendPos(points, curve, shownBend), curveInk, shownBend == hoveredBend, kBendSmall);
             for (int i = 0; i < static_cast<int>(points.size()); ++i) { // as every display's (paintCurvePoint())
                 const SeqCurvePoint &q = points[static_cast<size_t>(i)];
                 paintCurvePoint(c, {seqStepX(q.x), seqCurveY(curve, q.y)}, curveInk, i == hoveredPoint,

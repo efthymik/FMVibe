@@ -112,6 +112,11 @@ public:
     virtual const Telemetry &telemetry() const = 0;
     // Where the mouse is, and the widget under it as the last move found it.
     virtual Point mouse() const = 0;
+    // Of the handles that bend a curve's segments, one shows at a time, the nearest the mouse (NearestBend in layout.h)
+    // or where a finger last was: whether one can show now (the mouse over the editor, with no drag going on and nothing
+    // open under it), and whether `w`'s does (while it is dragged, too).
+    virtual bool mouseShowsBends() const = 0;
+    virtual bool bendShown(const Widget &w) const = 0;
     // What the editor tells time by, in seconds (see View::setClock()).
     virtual double now() const = 0;
     virtual const std::optional<Widget> &hovered() const = 0;
@@ -182,6 +187,9 @@ public:
     // with (`live`) a line at the newest voice's level and a dot where it is along the curve.
     virtual void envelopeWidgets(std::vector<Widget> &list, int env) const = 0;
     virtual void paintEnvelope(Canvas &c, Rect r, int env, Color color, bool live) = 0;
+    // The dot where a voice or a source is along its curve, in a glow `halo` large. The View paints it again over the
+    // curve's points and bends, which go over the display and would hide it as it passes them.
+    virtual void paintPlayDot(Canvas &c, Point p, Color color, float halo = 7.0f) = 0;
     // Each modulation of `param`'s range along `bar` (a route's label, a matrix cell), as a knob's ring shows them, the
     // one whose depth handle is under the mouse over the others, and where the set value is and modulation takes it now.
     virtual void paintModRange(Canvas &c, Rect bar, int param) = 0;

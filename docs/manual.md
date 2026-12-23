@@ -279,7 +279,7 @@ instant attack, full sustain and a 15 ms release.
   (straight) to +100 % (fast start, slow settle). Decay and release default to +50 %.
 
 On the display, drag the handles for the peak, the end of the hold, the sustain level and the end of the release.
-Drag the small dot halfway along a segment up or down to bend it; double-click it to straighten it.
+Move the mouse near a segment to show the small ring halfway along it. Drag the ring up or down to bend the segment; double-click it to straighten it.
 
 The display zooms to fit the whole envelope. While notes play, a dashed line and a dot show the most recent voice's envelope level and position.
 
@@ -288,7 +288,8 @@ The display zooms to fit the whole envelope. While notes play, a dashed line and
 The three buttons at the left of the row under the display switch between the **ADSR** envelope (the top button),
 a **drawn envelope** (the middle one) and a **Rate/Level** envelope (the bottom one, see below).
 
-- Double-click to add or delete a point, drag points, and drag the small dots between them to bend a segment.
+- Double-click to add or delete a point, and drag points to move them.
+- Move the mouse near a segment to show the small ring that bends it, and drag the ring up or down.
 - **Length** sets how long the whole curve takes. With the metronome switch on, it is a note value at the tempo.
 - **Slew** smooths the envelope, removing clicks from jumps in the curve or at the loop point. Off by default.
 - **One-Shot** plays the curve once from each note and holds its last level while the key is down.
@@ -985,7 +986,8 @@ Velocity curves.
 - Drag a point to move it. A point stays between its neighbors, but can share a neighbor's time to make a vertical
   jump.
 - Double-click empty space to add a point; double-click a point (or right-click it) to delete it.
-- Drag the small dot halfway along a segment up or down to bend it; double-click it to straighten it.
+- Move the mouse near a segment to show the small ring halfway along it. Drag the ring up or down to bend the segment;
+  double-click it to straighten it.
 
 **Steps**
 

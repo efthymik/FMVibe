@@ -411,16 +411,23 @@ void paintTooltip(Canvas &c, float centerX, float top, std::string_view text) {
     c.text(tip, text, kTextBody, kText);
 }
 
-void paintCurvePoint(Canvas &c, Point p, Color color, bool focused, bool picked, float radius) {
+void paintCurvePoint(Canvas &c, Point p, Color color, bool focused, bool picked, float radius,
+                     bool numbered) {
     const float r = focused ? radius + kPointGrow : radius;
     if (picked)
         c.strokeCircle(p, r + 3.0f, color.alpha(0.6f), 1.2f);
-    c.fillCircle(p, r, focused || picked ? color : kDisplayColor);
+    if (!numbered || focused || picked) {
+        c.fillCircle(p, r, color);
+        return;
+    }
+    c.fillCircle(p, r, kDisplayColor);
     c.strokeCircle(p, r, color, 1.8f);
 }
 
 void paintCurveBend(Canvas &c, Point p, Color color, bool focused, float radius) {
-    c.fillCircle(p, focused ? radius + kPointGrow : radius, focused ? kText : color.alpha(0.6f));
+    const float r = focused ? radius + kPointGrow : radius;
+    c.fillCircle(p, r, focused ? color : kDisplayColor);
+    c.strokeCircle(p, r, color, 1.4f);
 }
 
 void paintMeter(Canvas &c, Rect r, float fill, Color color, bool fromTop) {

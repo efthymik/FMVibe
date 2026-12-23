@@ -566,6 +566,8 @@ private:
     void paintSources(Canvas &c);
     void paintSource(Canvas &c, float card, int source);
     void paintEnvelope(Canvas &c, Rect r, int env, Color color, bool live) override;
+    void paintPlayDot(Canvas &c, Point p, Color color, float halo = 7.0f) override;
+    void paintPlayDotOver(Canvas &c, const Widget &handle) const;
     // A Follower card's trace (see followTrace_), whether it moves along, the place holding one, and whether what a
     // Follower follows is switched on (OUT and Master always are).
     void paintFollowerTrace(Canvas &c, Rect r, int source, Color color);
@@ -700,6 +702,10 @@ private:
     bool scoped() const override { return derivedDepth_ > 0; }
     const Telemetry &telemetry() const override { return telemetry_; }
     Point mouse() const override { return hoverPoint_; }
+    bool mouseShowsBends() const override { return bendsShowable(hover_); }
+    bool bendShown(const Widget &w) const override;
+    bool bendsShowable(const std::optional<Widget> &hit) const;
+    int bendNear(Point p, const std::optional<Widget> &hit) const;
     double now() const override { return clock_(); }
     const std::optional<Widget> &hovered() const override { return hover_; }
     bool shapeEditorOpen() const override { return shapeEditing() >= 0; }
@@ -765,8 +771,10 @@ private:
     };
     std::vector<NotedCard> cardRects_;
     uint32_t cardPaint_ = 0; // counts the paints, for cardRects_
+    std::vector<Point> playDots_; // where this paint put its playing dots (paintPlayDot())
     int hoverCard_ = -1;
     bool touched_ = false;   // a finger has touched the editor: the cards' folds show without a mouse over them
+    int bendNear_ = -1; // the bend (its param) the mouse is nearest, -1 for none, as last painted or moved over
     bool mouseOver_ = false; // the mouse is over the editor (since it last moved there, until it left)
     int cardAt(Point p) const;
     bool cardOutlined(int id, bool dragged) const;

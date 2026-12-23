@@ -10,8 +10,56 @@
 #include <cmath>
 #include <iterator>
 #include <numbers>
+#include <optional>
 
 namespace fmvibe::gui::detail {
+
+inline float distanceToSegment(Point p, Point a, Point b) {
+    const float dx = b.x - a.x, dy = b.y - a.y;
+    const float length = dx * dx + dy * dy;
+    const float t = length > 0.0f ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / length, 0.0f, 1.0f) : 0.0f;
+    return std::hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+// The handle in the middle of a curve's segment that bends it shows only while the mouse is this near the segment, and
+// only the nearest one's (NearestBend below).
+constexpr float kBendReach = 18.0f;
+// How far around its middle that handle takes the mouse, well past what it draws; a smaller one's (a card's, the SEQ
+// view's) a little less. A curve's points go over it, and take the mouse first.
+constexpr float kBendGrab = 9.0f, kBendGrabSmall = 8.0f;
+inline Rect bendGrab(Point p, bool compact = false) {
+    const float r = compact ? kBendGrabSmall : kBendGrab;
+    return {p.x - r, p.y - r, 2.0f * r, 2.0f * r};
+}
+// The one of the segments offered that is nearest `p`, within kBendReach: each by its id and `at`, its places from 0 to
+// 1 along it (a step back to the left, where it goes on round a pattern's end, is no part of it). Two as near, as at the
+// point between them, go by whose handle is nearer.
+template <class Id>
+struct NearestBend {
+    Point p;
+    std::optional<Id> id;
+    float distance = kBendReach, handle = 0.0f;
+
+    template <class At>
+    void offer(const Id &segment, At at) {
+        constexpr int kSteps = 16;
+        float d = kBendReach + 1.0f;
+        Point from = at(0.0);
+        for (int k = 1; k <= kSteps; ++k) {
+            const Point to = at(static_cast<double>(k) / kSteps);
+            if (to.x >= from.x)
+                d = std::min(d, distanceToSegment(p, from, to));
+            from = to;
+        }
+        const Point middle = at(0.5);
+        const float h = std::hypot(p.x - middle.x, p.y - middle.y);
+        if (d > kBendReach || (id && (d > distance + 0.01f || (d > distance - 0.01f && h >= handle))))
+            return;
+        id = segment;
+        distance = d;
+        handle = h;
+    }
+};
 
 // --- Layout, in logical pixels.
 
@@ -724,7 +772,7 @@ constexpr Color kMeterRed = Color::hex(0xEF4444);
 // param to modulate it, click it to bring its card into view) and the buttons
 // that add sources, then the sources' cards, kVisibleCards at a time, in the
 // order they show (UiLayout::sourceOrder).
-// A card's display ends 12 px above its bottom (kSourceDisplayBottom). The SEQ view covers it.
+// A card's display ends as far above its bottom as its power switch is below its top (kSourceDisplayBottom). The SEQ view covers it.
 constexpr Rect kModPanel{16.0f, kPanelsTop + 372.0f + 16.0f, 1168.0f, 258.0f};
 static_assert(kModPanel.y + kModPanel.h == kSeqPanel.y + kSeqPanel.h);
 constexpr int kVisibleCards = 4;
@@ -753,8 +801,9 @@ inline Rect cardClose(Rect card) {
     return {card.right() - 22.0f, card.y + 8.0f, 14.0f, 21.0f};
 }
 // The power switch: 6 px clear of the cross beside it, or in the cross's corner where there is none.
+constexpr float kCardPowerY = 8.5f; // its top, from the card's
 inline Rect cardPower(Rect card, bool cross = true) {
-    return {card.right() - (cross ? 48.0f : 28.0f), card.y + 8.5f, 20.0f, 19.0f};
+    return {card.right() - (cross ? 48.0f : 28.0f), card.y + kCardPowerY, 20.0f, 19.0f};
 }
 // The always-shown button `i` places left of the power switch, from the right.
 inline Rect cardTool(Rect card, int i) {
@@ -823,7 +872,7 @@ constexpr float kFollowerKnobD = 30.0f; // as an LFO card's, which leaves them r
 inline Point followerKnob(Rect card, int knob) {
     return {card.x + 12.0f + (card.w - 24.0f) / kFollowerKnobs * (knob + 0.5f), card.y + 83.0f};
 }
-constexpr float kSourceDisplayBottom = kCardH - 12.0f; // from the card's top
+constexpr float kSourceDisplayBottom = kCardH - kCardPowerY; // from the card's top
 inline Rect followerDisplay(Rect card) {
     return {card.x + 16.0f, card.y + 118.0f, card.w - 32.0f, kSourceDisplayBottom - 118.0f};
 }
@@ -1045,14 +1094,9 @@ inline Point curveKnob(float card, int knob) {
     return {p.x + 163.0f + knob * 40.0f, lfoKnob(card, 0).y};
 }
 
-// A Curve card's shape is edited right there: its plot where another source's display is, taking the room under
-// its controls (its frame 8 px outside it all round).
-inline Rect lfoCardPlot(float card) {
-    const Rect d = sourceDisplay(card);
-    constexpr float kTop = 95.0f, kBottom = kSourceDisplayBottom; // the frame's, from the card's top
-    const float top = sourceCard(card).y;
-    return Rect{d.x, top + kTop, d.w, kBottom - kTop}.inset(8.0f);
-}
+// A Curve card's shape is edited right there: its plot where another source's display is, which is its frame,
+// 8 px outside it all round (its switches' row midway between that and its clock list).
+inline Rect lfoCardPlot(float card) { return sourceDisplay(card).inset(8.0f); }
 // Points and Steps in one pill, then Snap, as icons: in the row of its switches, at its left.
 inline Rect lfoModeButton(float card, int mode) {
     const Rect row = curveSyncButton(card);
@@ -1073,7 +1117,7 @@ inline Rect lfoGridArrow(float card) {
 inline Rect lfoGridMenu(Rect plot) {
     constexpr float kW = kGridSizeW + 12.0f;
     const Rect row = sourceCardClip();
-    return {std::clamp(plot.x + 26.0f, row.x, row.right() - kW), plot.y - 10.0f, kW, 26.0f};
+    return {std::clamp(plot.x + 26.0f, row.x, row.right() - kW), plot.y - 13.0f, kW, 26.0f};
 }
 inline Rect lfoGridMenuNumber(Rect menu, int axis) { return gridSizeNumber(menu.x + 6.0f, menu.y + 4.0f, axis); }
 

@@ -186,7 +186,9 @@ private:
     // The point of the lane's curve under `p`, and the segment whose middle (its bend handle) is, -1 for none.
     int seqCurvePointAt(Point p) const;
     int seqCurveBendAt(Point p) const;
-    Point seqCurveBendPos(const std::vector<SeqCurvePoint> &points, SeqCurve curve, int segment) const;
+    int seqCurveBendNear(Point p) const; // the segment the mouse is nearest, whose bend shows, -1 for none
+    Point seqCurveBendPos(const std::vector<SeqCurvePoint> &points, SeqCurve curve, int segment,
+                          double along = 0.5) const;
     // The curve's segments: as many as its points within the pattern, the last going round the pattern's end to the
     // first point (where it ends, counted on past the end), and whether one has a bend handle (see seqCurveBendAt()).
     int seqCurveSegments(const std::vector<SeqCurvePoint> &points) const;
@@ -240,6 +242,7 @@ private:
     };
     BendHit seqBendPointAt(Point p) const;
     BendHit seqBendSegmentAt(Point p) const; // a segment's middle: its bend handle
+    BendHit seqBendNear(Point p) const; // the segment the mouse is nearest, whose handle shows
     // With the Bend tool, the bend's line under `p` (within the note, clear of its points and handles): the note, the
     // point a press puts down on the line (from the note's start, as it runs) and where it shows.
     struct BendLineHit {
@@ -257,7 +260,8 @@ private:
     int seqBendNoteAt(Point p) const;
     // Whether a segment takes a bend (it rises or falls and has room for its handle), and where its handle is.
     bool seqBendSegmentBends(const SeqNote &n, const std::vector<SeqCurvePoint> &points, int segment) const;
-    Point seqBendSegmentPos(const SeqNote &n, const std::vector<SeqCurvePoint> &points, int segment) const;
+    Point seqBendSegmentPos(const SeqNote &n, const std::vector<SeqCurvePoint> &points, int segment,
+                          double along = 0.5) const;
     // A point put where the mouse is on note `n`: within the note, on the snap's lines and up and down on the rows (only
     // the scale's while folded), or with `free` anywhere, to the cent.
     SeqCurvePoint seqBendPointFor(const SeqNote &n, Point p, bool free) const;

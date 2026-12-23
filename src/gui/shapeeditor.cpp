@@ -453,13 +453,15 @@ Point ShapeEditor::shapePointPos(int shape, int point) const {
 }
 
 // Halfway along the segment, on the curve.
-Point ShapeEditor::shapeCurvePos(int shape, int point) const {
+Point ShapeEditor::shapeCurvePos(int shape, int point) const { return shapeCurvePos(shape, point, 0.5); }
+
+Point ShapeEditor::shapeCurvePos(int shape, int point, double along) const {
     const Point a = shapePointPos(shape, point);
     const bool wraps = point + 1 == shapePointCount(shape);
     const Point b =
         wraps ? Point{shapeArea(shape).right(), shapePointPos(shape, 0).y} : shapePointPos(shape, point + 1);
-    const float t = static_cast<float>(shapeBend(0.5, value(shapeIndex(shape, point, PointField::Curve))));
-    return {(a.x + b.x) * 0.5f, a.y + (b.y - a.y) * t};
+    const float t = static_cast<float>(shapeBend(along, value(shapeIndex(shape, point, PointField::Curve))));
+    return {a.x + (b.x - a.x) * static_cast<float>(along), a.y + (b.y - a.y) * t};
 }
 
 void ShapeEditor::addShapePoint(int shape, Point p) {
@@ -1106,8 +1108,7 @@ void ShapeEditor::paintShapeEditor(Canvas &c, int shape) {
             c.line({r.x, y}, {r.right(), y}, color.alpha(0.35f), 1.0f, true);
         }
         const Point dot = shapeAt(now->first, now->second);
-        c.fillCircle(dot, 8.0f, color.alpha(0.25f));
-        c.fillCircle(dot, 3.5f, kText);
+        host_.paintPlayDot(c, dot, color, 8.0f);
     }
 
     // The point under the mouse, in numbers: where it is along the cycle (a Curve's in time or in beats, where its
@@ -1177,8 +1178,7 @@ void ShapeEditor::paintOpEnvCurve(Canvas &c, int shape, Rect r) {
         const double tt = x1 - x0 > kShapeSameTime ? std::clamp((x - x0) / (x1 - x0), 0.0, 1.0) : 1.0;
         const double y0 = value(shapeIndex(shape, from, PointField::Y)), y1 = value(shapeIndex(shape, from + 1, PointField::Y));
         const Point dot = at(x, y0 + (y1 - y0) * shapeBend(tt, value(shapeIndex(shape, from, PointField::Curve))));
-        c.fillCircle(dot, 7.0f, color.alpha(0.25f));
-        c.fillCircle(dot, 3.5f, kText);
+        host_.paintPlayDot(c, dot, color);
     }
 }
 
@@ -1302,8 +1302,7 @@ void ShapeEditor::paintSourceCurve(Canvas &c, int shape, detail::Curve curve, Re
     plotLine(c, points.data(), points.size(), color, 2.0f);
     if (dot >= 0.0) {
         const Point at = shapeAt(dot, clipCurveValue(get, base, 2.0 * dot - 1.0));
-        c.fillCircle(at, 8.0f, color.alpha(0.25f));
-        c.fillCircle(at, 3.5f, kText);
+        host_.paintPlayDot(c, at, color, 8.0f);
     }
 }
 
@@ -1580,15 +1579,15 @@ void ShapeEditor::paintShaperCurve(Canvas &c, Rect r, int unit) {
     plotLine(c, points.data(), points.size(), fx, 2.0f);
 }
 
-// A symmetric curve's points, mirrored onto its left half as faint rings: they move with the ones they mirror.
+// A symmetric curve's points, mirrored onto its left half, faint: they move with the ones they mirror.
 void ShapeEditor::paintMirroredPoints(Canvas &c, int shape, float radius) {
     if (!curveSymmetric(shape))
         return;
     const Color color = shapeColor(shape).alpha(0.45f);
     for (int point = 0; point < shapePointCount(shape); ++point)
         if (pointShown(shape, point) && !middlePoint(shape, point))
-            c.strokeCircle(shapeAt(shape, 1.0 - shapePointX(shape, point), -value(shapeIndex(shape, point, PointField::Y))),
-                           radius, color, 1.0f);
+            c.fillCircle(shapeAt(shape, 1.0 - shapePointX(shape, point), -value(shapeIndex(shape, point, PointField::Y))),
+                         radius, color);
 }
 
 // A drawn curve in its card, as in its editor (input across, output up, to full scale), with its points and
@@ -1686,8 +1685,7 @@ void ShapeEditor::paintLfoCard(Canvas &c, float card, int lfo) {
             c.line({r.x, y}, {r.right(), y}, color.alpha(0.35f), 1.0f, true);
         }
         const Point dot = areaAt(r, now->first, now->second);
-        c.fillCircle(dot, 7.0f, color.alpha(0.25f));
-        c.fillCircle(dot, 3.5f, kText);
+        host_.paintPlayDot(c, dot, color);
     }
     if (elsewhere)
         c.popLayer();
@@ -1760,7 +1758,7 @@ void ShapeEditor::widgets(std::vector<Widget> &list) const {
             if (next - shapePointX(editing, point) < 1e-6 || !pointShown(editing, point))
                 continue; // a jump straight up or down has nothing to bend
             const Point c = shapeCurvePos(editing, point);
-            add(Kind::ShapeCurve, {c.x - 6.0f, c.y - 6.0f, 12.0f, 12.0f}, shapeIndex(editing, point, PointField::Curve),
+            add(Kind::ShapeCurve, bendGrab(c), shapeIndex(editing, point, PointField::Curve),
                 editing, point);
         }
         for (int point = 0; point < count; ++point) {
@@ -1795,7 +1793,7 @@ void ShapeEditor::drawnWidgets(std::vector<Widget> &list, int unit, Rect display
         if (shapePointX(shape, point + 1) - shapePointX(shape, point) < 1e-6 || !pointShown(shape, point))
             continue; // a jump straight up or down has nothing to bend
         const Point c = shapeCurvePos(shape, point);
-        add(Kind::ShapeCurve, {c.x - 5.0f, c.y - 5.0f, 10.0f, 10.0f}, shapeIndex(shape, point, PointField::Curve),
+        add(Kind::ShapeCurve, bendGrab(c, true), shapeIndex(shape, point, PointField::Curve),
             shape, point);
         list.back().compact = true;
     }
@@ -1887,7 +1885,7 @@ void ShapeEditor::opEnvWidgets(std::vector<Widget> &list, int op) const {
         if (shapePointX(shape, point + 1) - shapePointX(shape, point) < 1e-6)
             continue; // a jump straight up or down has nothing to bend
         const Point c = shapeCurvePos(shape, point);
-        add(Kind::ShapeCurve, {c.x - 5.0f, c.y - 5.0f, 10.0f, 10.0f}, shapeIndex(shape, point, PointField::Curve),
+        add(Kind::ShapeCurve, bendGrab(c, true), shapeIndex(shape, point, PointField::Curve),
             shape, point);
         list.back().compact = true;
     }
@@ -1981,7 +1979,7 @@ void ShapeEditor::cardWidgets(std::vector<Widget> &list, int lfo, float card) co
             if (next - shapePointX(s, point) < 1e-6)
                 continue; // a jump straight up or down has nothing to bend
             const Point c = shapeCurvePos(s, point);
-            add(Kind::ShapeCurve, {c.x - 5.0f, c.y - 5.0f, 10.0f, 10.0f}, shapeIndex(s, point, PointField::Curve), s,
+            add(Kind::ShapeCurve, bendGrab(c, true), shapeIndex(s, point, PointField::Curve), s,
                 point);
             list.back().compact = true;
         }
@@ -2068,12 +2066,13 @@ bool ShapeEditor::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::OpEnvEdit: // an operator's drawn envelope's (its full-size editor, open, covers it)
         editButton(c, w.rect, kAccent, hovered, false);
         break;
-    case Kind::ShapePoint: // compact: smaller, in a shaper's card; picked: filled, and ringed
+    case Kind::ShapePoint: // compact: smaller, in a card; picked: ringed
         paintCurvePoint(c, w.rect.center(), shapeColor(w.a), hovered || active, shapePointPicked(w.a, w.b),
                         w.compact ? 3.5f : kPointRadius);
         break;
     case Kind::ShapeCurve:
-        paintCurveBend(c, w.rect.center(), shapeColor(w.a), hovered || active, w.compact ? 2.4f : kBendRadius);
+        if (host_.bendShown(w))
+            paintCurveBend(c, w.rect.center(), shapeColor(w.a), hovered || active, w.compact ? kBendSmall : kBendRadius);
         break;
     case Kind::PartialArea:
     case Kind::ShapeLoop:

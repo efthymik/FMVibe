@@ -57,6 +57,8 @@ inline int shapeParamCount(int shape) { return isStripCurve(shape) ? kNoteCurveP
 
 class ShapeEditor : public Panel {
 public:
+    // A place 0 to 1 along the segment after `point`.
+    Point shapeCurvePos(int shape, int point, double along) const;
     explicit ShapeEditor(PanelHost &host);
 
     // What an LFO's (a Curve's) shape's context menu does to the whole of it, each one undo step: flip it upside down,
@@ -249,7 +251,7 @@ private:
     int shapePointCount(int shape) const;
     double shapePointX(int shape, int point) const;
     Point shapePointPos(int shape, int point) const;
-    Point shapeCurvePos(int shape, int point) const;
+    Point shapeCurvePos(int shape, int point) const; // the middle of the segment after it, its bend's handle
     void addShapePoint(int shape, Point p);
     // The changes that put a new point at (x, y) among the others, the later ones moving up a place.
     std::vector<std::pair<int, double>> insertShapePoint(int shape, double x, double y) const;

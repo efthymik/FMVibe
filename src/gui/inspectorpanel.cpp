@@ -924,8 +924,7 @@ void InspectorPanel::paintKeyScale(Canvas &c, int op) {
         const float x = keyScaleX(note);
         c.line({x, plot.y}, {x, plot.bottom()}, kAccent.alpha(0.35f), 1.0f, true);
         const Point dot{x, keyScaleY(dbAt(note))};
-        c.fillCircle(dot, 7.0f, kAccent.alpha(0.25f));
-        c.fillCircle(dot, 3.5f, kText);
+        host_.paintPlayDot(c, dot, kAccent);
     }
 }
 
@@ -1042,8 +1041,7 @@ void InspectorPanel::paintRateEnvelope(Canvas &c, int op) {
         const float y = rateY(plot, rateUnitsOfGain(std::clamp(t.opEnvLevels[op], 0.0f, 1.0f)));
         c.line({r.x + 8.0f, y}, {r.right() - 8.0f, y}, kAccent.alpha(0.35f), 1.0f, true);
         if (Point dot; s.dotAt(t.opEnvPhase[op], dot)) {
-            c.fillCircle(dot, 7.0f, kAccent.alpha(0.25f));
-            c.fillCircle(dot, 3.5f, kText);
+            host_.paintPlayDot(c, dot, kAccent);
         }
     }
 }
@@ -1382,12 +1380,12 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::RatePoint: // as an envelope's points are; the lit segment's picked
         paintCurvePoint(c, w.rect.center(), kAccent, hovered || active, rateLit_ == w.b);
         break; // its readout goes over the other handles (paintRateReadout())
-    case Kind::KeyPoint: { // as an envelope's points are; the breakpoint's a ring with a dot in it
+    case Kind::KeyPoint: { // as an envelope's points are; the breakpoint's with a dot in it
         const Point center = w.rect.center();
         const bool focused = hovered || active;
         paintCurvePoint(c, center, kAccent, focused, false);
         if (w.b == 0 && !focused)
-            c.fillCircle(center, 1.6f, kAccent);
+            c.fillCircle(center, 1.6f, kDisplayColor);
         break; // its readout goes over the other handles (paintKeyReadout())
     }
     case Kind::FilterPoint: // a voice filter's; the filter effect's (b = 1) is the View's

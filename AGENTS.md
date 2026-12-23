@@ -858,12 +858,12 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - Points | Steps and Snap in the other big shape editors: Steps drawing a step in the note source's curve with a
     plain click, and Snap snapping a shaper effect's curve point in its editor;
   - points picked in a shape editor: in a Curve source's full-size editor a box from empty space picking the points
-    it reaches (drawn filled, read off the rendered pixels), one of them dragged moving them all as far, one undo
+    it reaches (ringed, the points solid and the bends between them hollow, a bend showing only while the mouse is near its segment, or a finger was, and only the nearest one, as an operator envelope's and the SEQ view's do, read off the rendered pixels), one of them dragged moving them all as far, one undo
     step, stopping as a whole at a neighbor not picked and at the top, Shift+click adding a point and taking one away,
     a click on one of several picked picking it alone, Ctrl+A and Delete removing all but the two kept, undoably, and a
     click on empty space letting them go; on a symmetric voice shaper's page the middle point picked with another
     staying in the middle; with a Curve source in the patch, Ctrl+A over the SEQ view's roll picking its
-    notes, not the shape's points, and Delete removing them; and on the SEQ view's BEND lane, with Select, a box picking its points (filled and ringed, read off
+    notes, not the shape's points, and Delete removing them; and on the SEQ view's BEND lane, with Select, a box picking its points (ringed, read off
     the rendered pixels), moved together and stopping at a neighbor, undoably, Shift+click adding one, with Draw a
     picked point moving the others too, Ctrl+A over the lane and Delete removing them, undoably, and a click off the
     lane letting them go, as Ctrl+A over the roll does (Delete then removing the notes);
@@ -1225,7 +1225,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     and the arrow, a press there putting a point down on the line, a note without a bend showing its line flat along
     its pitch (read off the rendered pixels), which takes the mouse and a press as a bend's line does, the notes faint with
     Bend and the bend of the note under the mouse lit (read off the rendered pixels), a bar its bend has left taking no
-    press and showing the arrow; and bend points picked by a box (filled and ringed, read off the rendered pixels), moved
+    press and showing the arrow; and bend points picked by a box (ringed, read off the rendered pixels), moved
     together, Shift+click letting one go, Ctrl+A and Delete removing them, each an undo step, and a point dragged past
     the roll's top scrolling the rows, the point going along;
   - the SEQ view's PATTERNS: a pattern's notes drawn in its tile where an empty one's has none (read off the rendered

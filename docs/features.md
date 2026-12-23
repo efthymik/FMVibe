@@ -1355,8 +1355,8 @@ what it started goes on.
     the notes and faint behind them unless Bend is picked, a faint ribbon down to the note's own row, dashed for a note muted or at a chance below full, and past
     the note's end (where a note made shorter leaves a point, which doesn't play) faint and dashed. **Bend** edits
     them: the notes go faint and the bends stand out over them, a note without a bend showing its line flat along its
-    pitch (which takes the mouse as a bend's line does), every bent note showing its points and the handles at
-    the middles of its segments that rise or fall, and the bend of the note under the mouse (or whose line, point or
+    pitch (which takes the mouse as a bend's line does), every bent note showing its points, and the segment nearest the mouse, where it rises or falls, the handle at
+    its middle, and the bend of the note under the mouse (or whose line, point or
     handle is) lit, as is the one being edited: a note pressed where its bend runs over its bar (or one without a
     bend) puts a point down where the mouse is and drags it (where the bend has left the bar, the bar takes nothing), on the rows (only the scale's while folded) and the
     snap's lines, within the note (from a point at its start at its pitch, where it had none); with Alt held, or
@@ -1789,7 +1789,7 @@ what it started goes on.
     Under the display, a chip for each band: its power symbol, which switches the band on and off (leaving the band
     picked as it is), its number (in the band's color while it plays) and its shape's icon, which opens the list of
     shapes over the display. The number or the shape, or a band's handle, picks the band the row of knobs under the chips (Freq, Gain
-    and Q, as large as a one-row card's) sets; its chip is ringed in its color, and its handle filled and ringed, as a point picked on any display is. Amount, the row's fourth knob, is the whole EQ's. The band picked isn't saved: a card shows its first band to begin with.
+    and Q, as large as a one-row card's) sets; its chip is ringed in its color, and its handle filled and ringed (the others, rings round their numbers). Amount, the row's fourth knob, is the whole EQ's. The band picked isn't saved: a card shows its first band to begin with.
 
     A **split** shows in the row as a container card holding its bands, its grey outline a little outside the cards
     in it, so they line up with the row's, and as much more room before and after it as the outline stands out, so
@@ -2005,7 +2005,7 @@ what it started goes on.
     edit button (a pencil) on the operator's summary line opens it again. A stroke is one undo step.
   - **Shape editor**: a Curve source's shape is edited right in its card, as wide as every other source's, while the
     panels above stay in use: the inspector's knobs, the routes and the other views can be turned and switched as the
-    shape changes, and every Curve card on show can be edited alike. Its plot, 229 × 73 px, is where another source's
+    shape changes, and every Curve card on show can be edited alike. Its plot, 229 × 73.5 px, is where another source's
     display is; Points | Steps and Snap, as their icons alone (named in their tooltips), are under its clock list, left
     of its Unipolar and sync switches. The arrow after Snap opens a popup over the plot's top with the grid's size
     (**8 × 8**, its columns and rows), which works as the full-size editor's below and stays open until a click
@@ -2071,14 +2071,14 @@ what it started goes on.
     velocity's curves): a drag from empty space draws a box that picks the points it reaches (with Steps, Alt+drag,
     since a plain click draws a step there), and with Shift adds them to those picked already; Shift+click on a point
     picks it along with the others, or lets it go if it was picked. A click on a point not picked picks it alone, and
-    on one of several picked, let go without moving, picks it alone too. Picked points are filled and ringed. Dragging
+    on one of several picked, let go without moving, picks it alone too. Points are solid discs, and picked ones are ringed. Dragging
     any of them moves them all as far as it moves, in one undo step, keeping their spacing: across, as far as the
     nearest point not picked either side lets each go (and the first point, a curve's last and a symmetric curve's
     middle stay where they are across, moving only up and down), and up and down as far as the shape's top and bottom
     let every one go. Ctrl+A picks every point of the shape under the mouse (else the big editor's), and Delete
     removes those picked, all but the first, a curve's ends, a symmetric curve's middle and as many as keep two points, as one undo step. A click anywhere off the shape, any change of how many points it has, and
     Invert, Reverse, Shift Left, Shift Right and the reset let the points go. What is picked isn't saved.
-    Alt+click (over a point or a bend dot too) draws a step, as in a step sequencer: a level line at the
+    Alt+click (over a point or a bend's ring too) draws a step, as in a step sequencer: a level line at the
     click's height from the grid line left of it to the one right of it, with a point at each end (Ctrl snaps its
     height to the grid too). The points between those lines go; a step beside another starts where that one ends,
     at the same place, so the shape jumps straight up or down there, and a step in the first column takes the
@@ -2086,7 +2086,8 @@ what it started goes on.
     the one it left going back to how it was, until the button is let go (one undo step). Alt+click a step
     again to redraw it at another height. An LFO's shape and a shaper's curve
     hold 64 points, so every column can hold a step even on the finest grid, 32 across; the note source's curve
-    and velocity's hold 16. The small dots halfway along each segment bend it (a jump has none): drag them up or down,
+    and velocity's hold 16. A small ring halfway along a segment, which shows while the mouse is on or near that segment (only the nearest
+    segment's shows at a time; on a touchscreen, the one nearest the last touch), bends it (a jump has none): drag it up or down,
     double-click to straighten. **GRID**, under the
     editor, sets how many lines run across (2–32, thirds included) and up and down (2–16), reading **8 × 8** to begin with: drag a
     number up or down (a size every 10 px) or turn the mouse wheel over it; hold Ctrl to snap points to them. The grid belongs to the editor: it is saved with
@@ -2095,7 +2096,7 @@ what it started goes on.
     effects' (the inspector stays hidden), its plot closer to square, with input across and output up; its first
     and last points stay at the ends. While the shaper is symmetric, only the curve's right half is edited, in
     the editor and in the card alike: the left half is drawn as its mirror (behind a veil in the editor) with faint
-    rings for the points it mirrors, the points left of the middle are hidden, and a click there does nothing (no
+    dots for the points it mirrors, the points left of the middle are hidden, and a click there does nothing (no
     point added, no step drawn; a step held across the middle stays where it last was on the right). The editor has
     its own **SYM** switch, left of Points | Steps (in the title row for a shaper effect, under the plot for a voice
     shaper), as the card and the shaper's page do. Switching Symmetric on gives the curve a point in the middle if it has none,
@@ -2305,7 +2306,7 @@ what it started goes on.
     Its circle in the graph is labeled with its color instead of a ratio. The envelope is a curve with draggable
     points: the peak (attack), the end of the hold just after it, the sustain level (decay and sustain) and the end
     (release). The release starts at the sustain level's point: the sustain has no length of its own, lasting as
-    long as the key is held, so the display gives it none. The small dot halfway along the attack, decay and release bends that segment (drag up or down,
+    long as the key is held, so the display gives it none. The small ring halfway along the attack, decay and release, which shows while the mouse is on or near that segment, bends it (drag up or down,
     double-click to straighten it, to 0 %). A hovered or dragged handle's values show at the display's top right,
     over the curve. At rest the display zooms to fit the whole envelope across its width, so the handles of
     short segments stay apart. Once a handle, or one of the envelope's time knobs, is dragged, the zoom holds still:

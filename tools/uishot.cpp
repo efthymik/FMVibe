@@ -4747,7 +4747,7 @@ void testShapePick(const std::filesystem::path &dir, Renderer &renderer) {
     const Modifiers shift{true, false, false};
     auto lit = [](uint32_t c) { return ((c >> 16 & 255) + (c >> 8 & 255) + (c & 255)) / 3; };
 
-    // The box over the 3rd and 4th points: they draw filled, the 2nd hollow; while dragged, the box shows.
+    // The box over the 3rd and 4th points: they are ringed, the 2nd not; while dragged, the box shows.
     view.mouseDown(shapeAt(0.3, 0.9), {});
     view.mouseMove(shapeAt(0.5, 0.4), {});
     view.mouseMove(shapeAt(0.7, -0.2), {});
@@ -4755,10 +4755,51 @@ void testShapePick(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseUp(shapeAt(0.7, -0.2), {});
     view.mouseMove(shapeAt(0.1, 0.9), {});
     const bool pickedShot = renderer.save(view, dir / "10g-shape-picked.png");
-    const uint32_t filled = lit(renderer.pixel(shapeAt(0.4, 0.0))), hollow = lit(renderer.pixel(shapeAt(0.2, -0.5)));
-    if (filled <= hollow + 40)
-        std::printf("      a point's middle: %u picked, %u not\n", filled, hollow);
-    check(boxShot && pickedShot && filled > hollow + 40, "a box across a shape picks the points it reaches, drawn filled");
+    // The ring's top and foot, 7.5 px off the point's middle, clear of the curve; the points themselves are solid, and
+    // the bends between them rings round the display's face, each shown only while the mouse is near its segment (the
+    // curve runs through its middle otherwise).
+    auto ringed = [&](Point p) {
+        return std::max(lit(renderer.pixel({p.x, p.y - 7.5f})), lit(renderer.pixel({p.x, p.y + 7.5f})));
+    };
+    const uint32_t ring = ringed(shapeAt(0.4, 0.0)), bare = ringed(shapeAt(0.2, -0.5));
+    const Point bendAt = shapeAt(0.3, -0.25), nextBendAt = shapeAt(0.5, 0.25);
+    const uint32_t solid = lit(renderer.pixel(shapeAt(0.2, -0.5))), bendAway = lit(renderer.pixel(bendAt));
+    const Point byCurve = shapeAt(0.27, -0.325);
+    const bool nearRepaints = view.mouseMove({byCurve.x, byCurve.y - 9.0f}, {});
+    renderer.save(view, dir / "10g-shape-bend-near.png");
+    const uint32_t bendNear = lit(renderer.pixel(bendAt)), nextBend = lit(renderer.pixel(nextBendAt));
+    const bool offRepaints = view.mouseMove({byCurve.x, byCurve.y - 40.0f}, {});
+    renderer.save(view, dir / "10g-shape-bend-off.png");
+    const uint32_t bendOff = lit(renderer.pixel(bendAt));
+    std::printf("      round a point: %u picked, %u not; its middle %u, a bend's %u, %u near it (the next's %u), %u off it\n",
+                ring, bare, solid, bendAway, bendNear, nextBend, bendOff);
+    check(solid > bendNear + 40 && bendAway > bendNear + 40 && nextBend > bendNear + 40 && bendOff > bendNear + 40 &&
+              nearRepaints && offRepaints,
+          "a shape's points are solid, and a bend, hollow, shows only while the mouse is near its segment");
+    // On the point between two segments, one bend shows, not both; and likewise where a finger last was.
+    auto bendsDrawn = [&](const char *name) {
+        renderer.save(view, dir / name);
+        int drawn = 0;
+        for (int i = 0; i < 4; ++i) {
+            const Point m = shapeAt((xs[i] + xs[i + 1]) * 0.5, (ys[i] + ys[i + 1]) * 0.5);
+            drawn += lit(renderer.pixel(m)) + 40 < bendAway;
+        }
+        return drawn;
+    };
+    view.mouseMove(shapeAt(0.4, 0.0), {});
+    const int onPoint = bendsDrawn("10g-shape-bend-on-point.png");
+    view.mouseMove(shapeAt(0.1, 0.9), {});
+    const int awayFrom = bendsDrawn("10g-shape-bend-none.png");
+    check(onPoint == 1 && awayFrom == 0, "one bend shows at a time, on the point between two segments too");
+    // It is grabbed from well past what it draws: 8 px beside its middle.
+    const int bentParam = shapePointIndex(2, 1, PointField::Curve);
+    const double bentBefore = model.value(bentParam);
+    drag(view, {bendAt.x + 8.0f, bendAt.y}, {bendAt.x + 8.0f, bendAt.y - 20.0f});
+    const bool grabbed = model.value(bentParam) != bentBefore;
+    if (grabbed)
+        view.undo();
+    check(grabbed && model.value(bentParam) == bentBefore, "a bend is grabbed from 8 px beside its middle");
+    check(boxShot && pickedShot && ring > bare + 40, "a box across a shape picks the points it reaches, ringed");
 
     // Dragged by the 4th, both move as far; the others stay; one undo step takes both back.
     drag(view, shapeAt(0.6, 0.5), shapeAt(0.65, 0.7));
@@ -4844,6 +4885,30 @@ void testShapePick(const std::filesystem::path &dir, Renderer &renderer) {
         view.undo();
         check(took && notes,
               "Ctrl+A over the SEQ roll picks its notes, not a Curve's points, and Delete removes them");
+    }
+    // Touched, with no mouse over it, the editor shows the one bend nearest where the finger was.
+    {
+        model.ui.view = RoutingView::Graph; // the SEQ view covers the cards
+        View touchView(model);
+        reset();
+        touchView.poll();
+        click(touchView, expandButton(0));
+        touchView.mouseLeave();
+        auto drawn = [&](const char *name) {
+            renderer.save(touchView, dir / name);
+            int count = 0;
+            const uint32_t line = lit(renderer.pixel(shapeAt(0.25, -0.375)));
+            for (int i = 0; i < 4; ++i)
+                count += lit(renderer.pixel(shapeAt((xs[i] + xs[i + 1]) * 0.5, (ys[i] + ys[i + 1]) * 0.5))) + 40 < line;
+            return count;
+        };
+        const int before = drawn("10g-shape-bend-untouched.png");
+        const Point tap = shapeAt(0.33, -0.175);
+        touchView.touchDown({tap.x, tap.y - 14.0f}, false, 6.0f);
+        touchView.touchUp({tap.x, tap.y - 14.0f});
+        const int after = drawn("10g-shape-bend-touched.png");
+        std::printf("      bends drawn: %d untouched, %d after a tap near one\n", before, after);
+        check(before == 0 && after == 1, "a finger's tap near a segment shows its bend alone");
     }
 }
 
@@ -5304,23 +5369,26 @@ void testSeqNoteBend(const std::filesystem::path &dir, Renderer &renderer) {
     model.ui.seqSnap = 4;
     view.mouseMove({600.0f, 40.0f}, {});
     renderer.save(view, dir / "36v-seq-bend-line.png");
-    const int lineBare = lit(renderer.pixel(onLine)), alongBare = lit(renderer.pixel(alongLine));
+    // The faint point is solid, so it is read off its top, clear of the line through its middle.
+    auto top = [&](Point p) { return lit(renderer.pixel({p.x, p.y - 3.0f})); };
+    const int lineBare = top(onLine), alongBare = top(alongLine), flatTopBare = top(plain);
+    const int bareMiddle = lit(renderer.pixel(alongLine));
     const int noteFaint = lit(renderer.pixel(offFlat)), flatBare = lit(renderer.pixel(plain));
     const bool entered = view.mouseMove(onLine, {});
     const bool arrow = view.cursor() == CursorKind::Arrow;
     const bool hoverShot = renderer.save(view, dir / "36v-seq-bend-line-hover.png");
-    const int lineHovered = lit(renderer.pixel(onLine));
+    const int lineHovered = top(onLine);
     const bool followed = view.mouseMove(alongLine, {});
     renderer.save(view, dir / "36v-seq-bend-line-along.png");
-    const int alongHovered = lit(renderer.pixel(alongLine)), leftBehind = lit(renderer.pixel(onLine));
+    const int alongHovered = top(alongLine), leftBehind = top(onLine);
     const bool flatEntered = view.mouseMove(plain, {});
     const bool flatArrow = view.cursor() == CursorKind::Arrow;
     renderer.save(view, dir / "36v-seq-bend-flat-hover.png");
-    const int flatHovered = lit(renderer.pixel(plain));
+    const int flatHovered = top(plain);
     view.mouseMove(onNote, {});
     const bool offBar = view.cursor() == CursorKind::Arrow;
     renderer.save(view, dir / "36v-seq-bend-lit.png");
-    const int lineLit = lit(renderer.pixel(at(7.5, 62.0)));
+    const int lineLit = top(alongLine), litMiddle = lit(renderer.pixel(alongLine));
     click(view, onNote);
     const bool nothingThere = count(0) == 2.0;
     click(view, onLine);
@@ -5337,7 +5405,7 @@ void testSeqNoteBend(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove({600.0f, 40.0f}, {});
     view.mouseMove(between, {});
     renderer.save(view, dir / "36v-seq-bend-line-snap.png");
-    const int snappedShown = lit(renderer.pixel(onLine)), mouseShown = lit(renderer.pixel(between));
+    const int snappedShown = top(onLine), mouseShown = top(between);
     click(view, between);
     const bool snappedPress = count(0) == 3.0 && nearly(px(0, 2), 3.0) && nearly(py(0, 2), 2.0, 0.05);
     view.undo();
@@ -5357,17 +5425,17 @@ void testSeqNoteBend(const std::filesystem::path &dir, Renderer &renderer) {
     const int noteFull = lit(renderer.pixel(offFlat));
     std::printf("      over a bend's line: %d there, %d without the mouse; moved along, %d there (%d bare), %d behind; "
                 "lit %d; a note %d with Bend, %d with Select; a flat line %d, %d under the mouse\n",
-                lineHovered, lineBare, alongHovered, alongBare, leftBehind, lineLit, noteFaint, noteFull, flatBare,
+                lineHovered, lineBare, alongHovered, alongBare, leftBehind, lineLit, noteFaint, noteFull, flatTopBare,
                 flatHovered);
     check(entered && followed && arrow && offBar && nothingThere && hoverShot && std::abs(lineHovered - lineBare) > 20 &&
-              std::abs(alongHovered - alongBare) > 20 && leftBehind > lineHovered + 50 && onIt && count(0) == 2.0,
+              std::abs(alongHovered - alongBare) > 20 && leftBehind < lineHovered - 20 && onIt && count(0) == 2.0,
           "with Bend, the mouse over a bend's line shows a faint point following it and the arrow, and a press puts one "
           "down there, but not on a bar its bend has left");
-    check(flatBare > noteFaint + 30 && flatEntered && flatArrow && std::abs(flatHovered - flatBare) > 20 && onFlat &&
+    check(flatBare > noteFaint + 30 && flatEntered && flatArrow && std::abs(flatHovered - flatTopBare) > 20 && onFlat &&
               count(1) == 0.0,
           "with Bend, a note without a bend shows its line flat along its pitch, which shows a faint point and the arrow "
           "under the mouse, and a press puts one down there");
-    check(noteFull > noteFaint + 30 && lineLit > alongBare + 20,
+    check(noteFull > noteFaint + 30 && litMiddle > bareMiddle + 20,
           "with Bend, the notes are faint, and the bend of the note under the mouse is lit");
 
     // With Bend, a box from empty space picks the points it holds (ringed, read off the rendered pixels), and one of
@@ -5377,8 +5445,22 @@ void testSeqNoteBend(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, rectCenter(detail::seqToolButton(2)));
     view.mouseMove({600.0f, 40.0f}, {});
     renderer.save(view, dir / "36v-seq-bend-unpicked.png");
-    const Point ringAt = at(6.0, 62.0); // a point picked is filled, and ringed (paintCurvePoint())
-    const int unringed = lit(renderer.pixel(ringAt));
+    // The bend of the first note's rising segment shows only while the mouse is near it.
+    const Point rollBend = at(5.0, 61.0);
+    const int rollBendOff = lit(renderer.pixel(rollBend));
+    view.mouseMove({rollBend.x - 9.0f, rollBend.y}, {});
+    renderer.save(view, dir / "36v-seq-bend-near.png");
+    const int rollBendNear = lit(renderer.pixel(rollBend));
+    view.mouseMove({600.0f, 40.0f}, {});
+    renderer.save(view, dir / "36v-seq-bend-unpicked.png");
+    std::printf("      a note's bend: its middle %d, %d with the mouse near it\n", rollBendOff, rollBendNear);
+    check(rollBendOff > rollBendNear + 40 && lit(renderer.pixel(rollBend)) == rollBendOff,
+          "with Bend, a segment's handle shows only while the mouse is near it");
+    const Point ringAt = at(6.0, 62.0); // a point picked is ringed (paintCurvePoint())
+    auto ringLit = [&] { // the ring, 6.5 px off the point's middle, clear of the point and the line
+        return std::max(lit(renderer.pixel({ringAt.x, ringAt.y - 6.0f})), lit(renderer.pixel({ringAt.x, ringAt.y - 7.0f})));
+    };
+    const int unringed = ringLit();
     view.mouseDown(at(3.5, 63.5), {});
     view.mouseMove(at(5.0, 61.0), {});
     view.mouseMove(at(6.5, 59.5), {});
@@ -5386,7 +5468,7 @@ void testSeqNoteBend(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseUp(at(6.5, 59.5), {});
     view.mouseMove({600.0f, 40.0f}, {});
     renderer.save(view, dir / "36v-seq-bend-picked.png");
-    const int ringed = lit(renderer.pixel(ringAt));
+    const int ringed = ringLit();
     drag(view, at(6.0, 62.0), at(7.0, 63.0));
     const bool together = nearly(px(0, 0), 1.0) && nearly(py(0, 0), 1.0) && nearly(px(0, 1), 3.0) &&
                           nearly(py(0, 1), 3.0);
@@ -6779,6 +6861,11 @@ void testCurveCard(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove(empty, {});
     check(inverted && reversed && right && left && reset && undone && renderer.save(view, dir / "10e-lfo-card-tools.png"),
           "a Curve's shape's menu inverts, reverses, shifts and resets it, each one undo step");
+    {
+        const Rect list = detail::lfoShapeButton(0), row = detail::lfoModeButton(0, 0), frame = detail::sourceDisplay(0);
+        check(row.y - list.bottom() == frame.y - row.bottom() && detail::lfoCardPlot(0).y - 8.0f == frame.y,
+              "a Curve card's switches sit midway between its clock list and its display");
+    }
     // The arrow after Snap opens the popup with the grid's size: its numbers dragged, or the wheel over one, step an
     // axis and leave it open, a click around it (over the plot, where it adds and picks nothing) or Escape closes it, and it leaves Snap
     // and the shape alone.
@@ -10009,6 +10096,16 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         const double bent = curveField(SeqCurve::Bend, 0, PointField::Curve);
         view.mouseMove({600.0f, 600.0f}, {});
         const bool bentShot = renderer.save(view, dir / "36h-seq-bend.png");
+        // That segment's bend shows only while the mouse is near it, 9 px over the curve.
+        const Point laneBend = bendAt(middleStep, -0.5 + 1.5 * shapeBend(0.5, bent));
+        const uint32_t laneBendOff = renderer.pixel(laneBend);
+        const bool laneNear = view.mouseMove({laneBend.x + 9.0f, laneBend.y}, {});
+        renderer.save(view, dir / "36h-seq-bend-near.png");
+        const bool laneBends = laneNear && renderer.pixel(laneBend) != laneBendOff;
+        view.mouseMove({600.0f, 600.0f}, {});
+        renderer.save(view, dir / "36h-seq-bend.png");
+        check(laneBends && renderer.pixel(laneBend) == laneBendOff,
+              "a bend of the BEND lane's curve shows only while the mouse is near its segment");
         // Past its last point it falls round the pattern's end toward its first, filled down to 0.
         const bool curveDrawn = renderer.pixel(bareAt) != bareInk && renderer.pixel(overAt) == overInk;
         doubleClick(view, bendAt(middleStep, -0.5 + 1.5 * shapeBend(0.5, bent)));
@@ -13901,6 +13998,8 @@ void testFollowerSource(const std::filesystem::path &dir, Renderer &renderer) {
     check(button.y == detail::lfoShapeButton(0.0f).y && button.y == detail::midiInputButton(card).y &&
               display.bottom() == detail::sourceDisplay(0.0f).bottom(),
           "a Follower card's list is level with the other source cards' and its trace ends where their displays do");
+    check(card.bottom() - display.bottom() == detail::cardPower(card).y - card.y,
+          "the source cards' displays end as far above the card's foot as its power switch is below its top");
 
     auto get = [&](int index) { return model.value(index); };
     const bool named = gui::sourceName(model.layout(), get, 0) == trf(Str::SourceNameFollower, {"1"});
@@ -17483,6 +17582,20 @@ void run(const std::filesystem::path &dir, float scale) {
               "an operator's envelope shows a dot on its curve, along the stage it is in");
         check(early.gain > 60 && early.onCurve && early.y > lineY + 20.0f,
               "a release from above the sustain keeps its dot on the curve");
+        // The attack's bend, half way up it where the dot was, shows with the mouse near the attack, the decay's not.
+        model.live.voices = 0;
+        auto middleLit = [&](const Dot &d) { return bright(renderer.pixel({d.x + 0.5f, d.y + 0.5f})); };
+        view.mouseMove({600.0f, 328.0f}, {});
+        renderer.save(view, dir / "3f-env-bend-off.png");
+        const int attackOff = middleLit(attack), decayOff = middleLit(decay);
+        view.mouseMove({attack.x - 9.0f, attack.y + 0.0f}, {});
+        renderer.save(view, dir / "3f-env-bend-near.png");
+        const int attackNear = middleLit(attack), decayNear = middleLit(decay);
+        view.mouseMove({600.0f, 328.0f}, {});
+        std::printf("      envelope's bends: the attack's middle %d, %d with the mouse near it; the decay's %d, %d\n",
+                    attackOff, attackNear, decayOff, decayNear);
+        check(attackOff > attackNear + 40 && decayNear == decayOff,
+              "an envelope's bend shows only while the mouse is near its segment");
         // Env 1's card, half way up its attack.
         const Region card{318, 600, 276, static_cast<int>(detail::sourceDisplay(1.0f).bottom()) - 600};
         model.live = before;

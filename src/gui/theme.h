@@ -442,15 +442,19 @@ Color paintStepFace(Canvas &c, Rect r, bool hot);
 // with its top at `top`, kept inside the editor.
 void paintTooltip(Canvas &c, float centerX, float top, std::string_view text);
 // A point to drag on a curve or a display (an envelope's, a shape's, a filter's response, the parametric EQ's bands, a
-// split's crossover, the SEQ view's curves and bends): a ring in `color` round the display's face, filled with its color
-// and a little larger under the mouse or while dragged (`focused`); picked (with others, to move together, or the band
-// whose knobs show), filled and ringed again, fainter, a little further out.
+// split's crossover, the SEQ view's curves and bends): a disc in `color`, a little larger under the mouse or while
+// dragged (`focused`); picked (with others, to move together, or the band whose knobs show), a fainter ring a little
+// further out. An equalizer's band, which holds its number (`numbered`), is a ring round the display's face until it is
+// focused or picked.
 constexpr float kPointRadius = 4.5f, kPointGrow = 1.5f;
-void paintCurvePoint(Canvas &c, Point p, Color color, bool focused, bool picked, float radius = kPointRadius);
-// The handle in a segment's middle that bends it: a small dot in a shade of `color`, larger and in the text's color
-// under the mouse or while dragged.
-constexpr float kBendRadius = 3.0f;
+void paintCurvePoint(Canvas &c, Point p, Color color, bool focused, bool picked, float radius = kPointRadius,
+                     bool numbered = false);
+// The handle in a segment's middle that bends it: a small ring in `color` round the display's face, filled and a little
+// larger under the mouse or while dragged. kBendSmall goes with the smaller points (a card's, the SEQ view's).
+constexpr float kBendRadius = 3.1f, kBendSmall = 2.4f;
 void paintCurveBend(Canvas &c, Point p, Color color, bool focused, float radius = kBendRadius);
+// The dot where a voice or a source is along its curve (PanelHost::paintPlayDot()), in the text's color.
+constexpr float kPlayDotRadius = 3.5f;
 // A meter's bar, every one alike: its well (meterWell()), and `fill` of it (0..1) in `color`, up from its foot, or down
 // from its top (`fromTop`, as a gain taken off).
 void paintMeter(Canvas &c, Rect r, float fill, Color color, bool fromTop = false);

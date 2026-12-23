@@ -103,13 +103,6 @@ std::vector<Point> outlineSide(const std::vector<Point> &outline, Point a, Point
     return path;
 }
 
-float distanceToSegment(Point p, Point a, Point b) {
-    const float dx = b.x - a.x, dy = b.y - a.y;
-    const float length = dx * dx + dy * dy;
-    const float t = length > 0.0f ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / length, 0.0f, 1.0f) : 0.0f;
-    return std::hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
-}
-
 // An S-shaped wire from `a` to `b`, leaving and arriving level: a cubic, sampled.
 std::vector<Point> sWire(Point a, Point b) {
     const float dx = std::max(16.0f, (b.x - a.x) * 0.5f);
